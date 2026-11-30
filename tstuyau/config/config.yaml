@@ -239,7 +239,7 @@ masking:
   retry_masks: False
   ## <masking:treat_missing> 'Fail' | 'Skip'  If "Fail', will stop whole process if all images do not have a corresponding mask.
   ##     if 'Skip', will drop the image in question.
-  treat_missing: 'Fail'
+  treat_missing: 'fail'
   ## <masking:aggregate> True if task should aggregate existing masks into one summary mask (masking has already been run without) 
   aggregate: False
   

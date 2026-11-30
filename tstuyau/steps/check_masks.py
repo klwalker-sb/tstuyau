@@ -36,7 +36,9 @@ from .utils import (get_cell_list_from_grid_param,
                     get_sensor_code_from_filename, 
                     expand_sensors, 
                     get_sensor_family, 
-                    get_sensors)
+                    get_sensors,
+                    get_sensor_dirs,
+                    get_family_from_name)
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
 
@@ -70,7 +72,7 @@ SHADOWCAST_DEFAULTS = {
         cloud_dilate=2, shadow_dilate=1, step_px=2, min_obj_px=10, edge_grow_px=0, cloud_grow_px=0,
         native_shadow_mode='all', min_shadow_conf=1, shadow_grow_px=0, pad_height=0,
     ),
-    'aentinel-2': dict(
+    'sentinel-2': dict(
         cloud_dilate=5, shadow_dilate=2, step_px=4, min_obj_px=30, buffer_min_px=10, cloud_grow_px=50, edge_grow_px=15,
         native_shadow_mode='candidate', min_shadow_conf=2, shadow_grow_px=50, pad_height=6000,
     ),
@@ -590,8 +592,8 @@ def mask_clouds_s2cloudless(params, ppaths, grid, input_dir, processing_db, open
     '''
 
 def mask_cloudshadows(params, input_dir, processing_db, sensor): 
-    """Cloud + cast-shadow mask for every image of one sensor ('landsat' or 'sentinel-2') in input_dir.
-    Settings: SHADOWCAST_DEFAULTS and MASKS (sensor sections), overridden by params['masking']. The native QA / SCL
+    """Producrs cloud + cast-shadow mask for every image of one sensor ('landsat' or 'sentinel-2') in input_dir.
+    Settings: SHADOWCAST_DEFAULTS and MASKS (sensor sections), overridden by <params:masking>. The native QA / SCL
     mask is read from MASKS[...][sensor]['in_dir'] / ['in_suffix'] (or next to the image when in_dir is None). If
     pad_height > 0 that mask may cover more than the cell: the cell's bands are placed on a canvas padded on the
     sides the clouds lie on, and the result is cropped back to the cell.
@@ -617,11 +619,11 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
         file_to_scene = match_brdf_files_to_record(input_dir, processing_db, exclude=skip_flag, method=params['dlMethod'])
     else:
         file_to_scene = match_dl_files_to_record(input_dir, processing_db)
-    # (a folder can hold both sensors, e.g. brdf output)
-    file_to_scene = {p: s for p, s in file_to_scene.items() if str(s).get_family_from_name(s) == sensor}
+    ## a folder (e.g. brdf) can hold multiple sensors, so filter by sensor
+    file_to_scene = {p: s for p, s in file_to_scene.items() if get_family_from_name(s) == sensor}
     logger.info(f'{sensor}: preparing cloud shadow masks for {len(file_to_scene)} images')
  
-    # --- sun / view angles: check once for the scenes about to be masked, extract if any are missing ---
+    ## --- sun / view angles: check once for the scenes about to be masked, extract if any are missing ---
     for c in ('sun_zenith', 'sun_azimuth', 'view_zenith', 'view_azimuth'):
         if c not in processing_db:
             processing_db[c] = np.nan

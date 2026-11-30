@@ -312,27 +312,30 @@ def get_valid_pix_per(img_path):
         img_base = img_path.stem
         brdf_match = list(img_path.parent.glob(f'{img_base}*'))
         if len(brdf_match) > 0:
-            with xr.open_dataset(brdf_match[0]) as xrimg:
-                xr_idx = xrimg['nir']
-            xr_idx_valid = xr_idx.where(xr_idx < 10000)
-            allpix = xr_idx.count() 
-            validpix = xr_idx_valid.count()
+            try:
+                with xr.open_dataset(brdf_match[0]) as xrimg:
+                    xr_idx = xrimg['nir']
+                xr_idx_valid = xr_idx.where(xr_idx < 10000)
+                allpix = xr_idx.count() 
+                validpix = xr_idx_valid.count()
+
+                if allpix == 0:
+                    validper = 0
+                else:
+                    #validper = int(100*validpix/float(allpix))
+                    ## above checks if > min percent of scene area is not NaN, but scene area can be a sliver of cell area 
+                    ## below will ensure that > min percent of entire cell is coevered 
+                    ##   (note there is actually a bit more than 4,000,000 pixels per scene depending on buffer size)  
+                    validper = int(100*validpix/float(4000000))  
+            except Exception:
+                return -99
+        
+            return validper
+            
         else:
             logger.warning(f' no brdf file found for {img_path}')
-        
-    try:
-        if allpix == 0:
-            validper = 0
-        else:
-            #validper = int(100*validpix/float(allpix))
-            ## above checks if > min percent of scene area is not NaN, but scene area can be a sliver of cell area 
-            ## below will ensure that > min percent of entire cell is coevered 
-            ##   (note there is actually a bit more than 4,000,000 pixels per scene depending on buffer size)  
-            validper = int(100*validpix/float(4000000))  
-        return validper
     
-    except Exception:
-        return -99
+    
 
 def check_valid_pixels(ppaths, grid, params, check_missing_files=False):
     """

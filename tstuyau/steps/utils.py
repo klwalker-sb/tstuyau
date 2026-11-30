@@ -62,6 +62,11 @@ def get_sensor_family(kind):
     '''Family entry (dir, metafile, prefix, ...) for 'landsat' or 'sentinel-2'.'''
     return SENSORS[SENSOR_FAMILIES[kind]]
 
+def get_sensor_dirs(cell_dir, tags=None):
+    '''{family: <cell_dir>/<folder>}, for the families in tags (all families if tags is None).'''
+    fams = get_sensors(tags) if tags is not None else list(_family_entries())
+    return {f: Path(cell_dir) / get_sensor_family(f)['dir'] for f in fams}
+
 def get_sensor_prefixes(tags):
     return tuple({p for k in expand_sensors(tags) for p in SENSORS[k]['matchstr']})
 
