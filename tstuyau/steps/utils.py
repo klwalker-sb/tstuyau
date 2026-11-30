@@ -64,7 +64,7 @@ def get_sensor_family(kind):
 
 def get_sensor_dirs(cell_dir, tags=None):
     '''{family: <cell_dir>/<folder>}, for the families in tags (all families if tags is None).'''
-    fams = get_sensors(tags) if tags is not None else list(_family_entries())
+    fams = get_sensors(tags) if tags is not None else list(SENSOR_FAMILIES)
     return {f: Path(cell_dir) / get_sensor_family(f)['dir'] for f in fams}
 
 def get_sensor_prefixes(tags):
@@ -76,7 +76,7 @@ def get_sensor_code_from_filename(path, pos=FILENAME_SENSOR_INDEX, split_by='_')
 
 def get_family_from_name(name):
     ''''landsat' / 'sentinel-2' from a file name or scene id (looks at the first two tokens).'''
-    tokens = Path(name).name.split('_')[:2]
+    tokens = Path(str(name)).name.split('_')[:2]
     for fam, key in SENSOR_FAMILIES.items():
         if any(t.startswith(tuple(SENSORS[key]['matchstr'])) for t in tokens):
             return fam
@@ -106,7 +106,6 @@ def filter_images_by_sensor(image_dict, tags):
     prefixes = get_sensor_prefixes(tags)
     return OrderedDict((k, v) for k, v in image_dict.items() if get_sensor_code_from_filename(k).startswith(prefixes))
 
-
 def filter_images_by_date(image_dict, start, end):
     ''' filters images after they are collected into an ordered dict
     start/end are YYYY-MM-DD strings (or datetimes)'''
@@ -124,9 +123,8 @@ def skip_match(skip_flag, suffix='nc'):
 def get_image_list_for_type(ipath, image_type, pattern='*.nc'):
     prefixes = get_sensor_prefixes(image_type)
     files = [f for f in Path(ipath).glob(f'L3?_{pattern}')
-             if 'angles' not in f.name and 'sharp' not in f.name]
+        if not any(t in f.name for t in _NON_IMAGE_TOKENS)]
     return sorted(f for f in files if get_sensor_code_from_filename(f).startswith(prefixes))
-
 
 def get_pending_gee_files(gee_dir, tags, pattern='*[!_s].nc'):
     '''{SENSORS key: [files]} for sensors in tags that still have unprocessed GEE downloads in gee_dir.

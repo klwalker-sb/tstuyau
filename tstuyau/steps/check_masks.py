@@ -880,6 +880,9 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None,
         logger.warning(f'No {mask_name} masks found in {in_dir} for the requested dates/sensors.')
         return None, None, None
 
+    if ddd:
+        #sort images in list to remove those with skip_flag in file name...
+        
     files = list(image_dict.keys())
     dates = list(image_dict.values())
     

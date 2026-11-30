@@ -30,7 +30,7 @@ SENSORS = {
 
 SENSOR_ALIASES = {
     'S': 'S2',
-    'Sentinel2': 'S2', 'sentinel-2': 'S2', 
+    'Sentinel2': 'S2', 'sentinel2': 'S2', 
     'Sentinel-2': 'S2', 'sentinel-2': 'S2',
     'Landsat5': 'LT05', 'L5': 'LT05',
     'Landsat7': 'LE07', 'L7': 'LE07',

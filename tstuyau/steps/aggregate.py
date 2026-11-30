@@ -22,7 +22,7 @@ from .pheno import prep_pheno_bands, prep_ts_variable_bands
 from .processing_tracker import get_processing_db, match_brdf_files_to_record
 from .project import ProjectPaths, get_tsdir_name, get_raw_ts_dir
 from .texture import make_glcm
-from .utils import get_cell_list_from_grid_param, get_sorted_brdf_images, get_full_numpix
+from .utils import get_cell_list_from_grid_param, get_sorted_brdf_images, get_full_numpix, get_family_from_name
 
 ALL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 MONTH_NUMS = {m: i + 1 for i, m in enumerate(ALL_MONTHS)}
@@ -34,7 +34,6 @@ def get_month_order(first_mo):
     '''Month names reordered so the sequence starts at first_mo.'''
     offset = int(first_mo) - 1
     return ALL_MONTHS[offset:] + ALL_MONTHS[:offset]
-
 
 def parse_si_var(var):
     '''
@@ -89,7 +88,7 @@ def get_pheno_kwargs(params):
 
 def get_month_day_target(var, start_yr, start_mo):
     '''<Month>-<day> (e.g. 'Mar-5') -> datetime.date in the right mapping year, or None if unparseable.
-    Days past the end of a month are clamped (Feb-30 -> Feb 28/29).'''
+    Days past the end of a month are clamped to the correct end day (e.g. Feb-30 -> Feb 28/29).'''
     mo_name, day_str = parse_si_var(var)
     mo_num = MONTH_NUMS.get(mo_name)
     if mo_num is None or not day_str.isdigit() or not 1 <= int(day_str) <= 31:
@@ -98,7 +97,6 @@ def get_month_day_target(var, start_yr, start_mo):
     ## target year for this month (in case the year doesn't start Jan 1st)
     yr = int(start_yr) if start_mo <= mo_num else int(start_yr) + 1
     return datetime.date(yr, mo_num, min(int(day_str), calendar.monthrange(yr, mo_num)[1]))
- 
  
 def get_sample_image_at_date(si_vars, img_dir, start_yr, start_mo, comp_band_names, ras_list):
     '''
@@ -199,7 +197,7 @@ def get_scene_candidates(ppaths, params, cell=None, min_valid_pct=90, min_filesi
  
     families = {}
     for n in cands:
-        families.setdefault(get_sensor_family(n), []).append(n)
+        families.setdefault(get_family_from_name(n), []).append(n)
  
     kept = {}
     for fam, names in families.items():
