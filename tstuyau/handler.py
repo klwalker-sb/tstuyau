@@ -6,7 +6,7 @@ from contextlib import contextmanager
 COSTS_LEVEL = 15
 logging.addLevelName(COSTS_LEVEL, "COSTS")
 
-setattr(logging, "COSTS", COSTS_LEVEL)
+logging.COSTS = COSTS_LEVEL
 
 def log_costs(self, message, *args, **kws):
     if self.isEnabledFor(COSTS_LEVEL):

@@ -12,21 +12,22 @@ from ..handler import logger
 from . import utils
 from .aggregate import make_ts_composite
 from .image_utils import clip_big_ras_to_small
-from .lookup import LC_CATS, SCHEMATIC_MODS, get_lc_cats, get_schematic_mod
+from .lookup import SCHEMATIC_MODS, get_lc_cats, get_schematic_mod
 from .mod_utils import (
+    apply_smalls,
     get_binary_scores,
+    get_class_col,
     get_class_recall,
     get_class_scores,
-    get_class_col,
     get_confusion_matrix,
     get_holdout_scores,
+    get_smalls_recalls,
     get_summary_scores,
     get_train_yrs_str,
     getset_feature_model,
     log_acc_results,
     multiclass_mod,
     prep_test_train,
-    get_smalls_recalls
 )
 from .project import ProjectPaths
 
@@ -1029,7 +1030,7 @@ def make_and_score_model(params, df=None, out_dir=None):
             df2 = df
         else:
             lut_cols = ['USE_NAME',f'{map_lcs}',f'{map_lcs}_name']
-            filtered_lut = lutdf.filter(lut_cols)
+            filtered_lut = lut.filter(lut_cols)
             df2 = df.merge(filtered_lut, left_on='Class',right_on='USE_NAME', how='left')
 
         ## update model dictionary if necessary
@@ -1061,7 +1062,7 @@ def make_and_score_model(params, df=None, out_dir=None):
     if isinstance(allyrs, int):
         yrlist = [allyrs]
     elif (len(allyrs) == 2) and (allyrs[0]<allyrs[1]):
-        yrlist =  yrlist = list(range(allyrs[0], allyrs[1] + 1))
+        yrlist = list(range(allyrs[0], allyrs[1] + 1))
     else:
         yrlist = allyrs
 
@@ -1130,7 +1131,7 @@ def make_and_score_model(params, df=None, out_dir=None):
 
             logger.info(f' getting recall scores based on {biaccat} col')
             labels = spec['labels']
-            neg_class = [c for c in labels if c.lower().startswith('no')][0]
+            neg_class = next(c for c in labels if c.lower().startswith('no'))
     
             for cat in labels:
                 ## get holdout observations for each class in schematic model
@@ -1142,15 +1143,15 @@ def make_and_score_model(params, df=None, out_dir=None):
                     continue
 
                 s_ho = get_holdout_scores(ho_subset, mod[0], biaccat, out_dir, short_name, project_v=project_v)[["pred","label","OID"]] 
-                s_hos.append(s_ho)
+                #s_hos.append(s_ho)
                 ##  get recall for each class
-                score[f'recall_{short_name}'] = get_class_recall(s_ho, mod[0], out_dir, lut, cat, neg_class, project_v=project_v, lutcol=biacccat)
+                score[f'recall_{short_name}'] = get_class_recall(s_ho, mod[0], out_dir, lut, cat, neg_class, project_v=project_v, lutcol=biaccat)
 
         else: 
             logger.info('skipping recall scores and just getting full confusion matrix...')
         
         if focus == 'smCrop':
-            score.update(get_smalls_recalls(ho, mod[0], out_dir, lutdf, project_v=project_v))
+            score.update(get_smalls_recalls(ho, mod[0], out_dir, lut, project_v=project_v))
 
         ## score the full holdout set once, for the overall confusion matrix
         ho_scores = get_holdout_scores(ho, mod[0], map_lcs, out_dir, project_v=project_v)[["pred","label","OID"]]

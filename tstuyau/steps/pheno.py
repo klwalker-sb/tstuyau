@@ -1,6 +1,6 @@
 import datetime
 import re
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import geowombat as gw
@@ -10,7 +10,6 @@ import xarray as xr
 #import bottleneck
 from ..handler import logger
 from .date_utils import doy_to_month_array_vals, get_date_range
-from .mask_utils import open_masks_with_time_series
 
 
 def add_var_to_stack(arr, var, attrs, out_dir, comp_band_names, ras_list, **gw_args):

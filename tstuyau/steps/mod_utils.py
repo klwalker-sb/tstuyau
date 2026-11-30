@@ -1,8 +1,8 @@
 import json
 import os
 import shutil
-from pathlib import Path
 import time
+from pathlib import Path
 
 import geopandas as gpd
 import joblib
@@ -15,7 +15,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 
 from ..handler import logger
-from .lookup import SCHEMATIC_MODS, get_lc_cats, SMALLS_FLAGS
+from .lookup import SCHEMATIC_MODS, SMALLS_FLAGS, get_lc_cats
 from .project import ProjectPaths
 
 # from sklearn_crfsuite import metrics
@@ -144,7 +144,7 @@ def get_holdout_scores(holdoutpix, ml_model, class_col, out_dir,class_type=None,
        as well as all "var_" columns that match model features
     '''
     if isinstance(holdoutpix, pd.DataFrame):
-        holdout_pix = holdout_pix.reset_index(drop=True)
+        holdout_pix = holdoutpix.reset_index(drop=True)
     else:
         holdout_pix = pd.read_csv(holdoutpix)
     
@@ -208,7 +208,7 @@ def get_class_recall(samp_path, ml_model, out_dir, lut, target_class, neg_class,
      in this case, smallCrop classified as other types of crop will be considered correct for recall estimates. Full confusion matrices are
      provided with other methods and the calss recall for non-collapsable cases is just the producer's accuracy)
     '''
-    lc_cats = get_lc_cats(pproject_v)
+    lc_cats = get_lc_cats(project_v)
     
     if project_v == 'Py_0':
         lutcol = 'LC2'

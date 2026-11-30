@@ -1,5 +1,5 @@
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import geowombat as gw
@@ -10,10 +10,14 @@ from affine import Affine
 
 from ..db import TuyauDataBase
 from ..handler import logger
-from . import utils
 from .processing_tracker import get_processing_db
 from .project import ProjectPaths
-from .utils import get_image_list_for_type
+from .utils import (
+    get_cell_list_from_grid_param,
+    get_image_list_for_type,
+    get_pending_gee_files,
+    skip_match,
+)
 
 REFERENCE_BAND = 'nir'
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
@@ -27,7 +31,7 @@ def expand_time(dataset):
     attrs['transform'] = Affine(*attrs['transform'])
     attrs['res'] = tuple(attrs['res'])
     ## Get the date
-    file_date = datetime.strptime(Path(dataset.encoding['source']).stem.split('_')[3], '%Y%m%d').replace(tzinfo=timezone.utc)
+    file_date = datetime.strptime(Path(dataset.encoding['source']).stem.split('_')[3], '%Y%m%d').replace(tzinfo=UTC)
     darray = (
         dataset
         .to_array()
@@ -56,7 +60,7 @@ def coregister(params):
     Can change AROSICS max_shift parameter (maximum shift distance before fail) with <params:coreg:max_shift> maximum shift. Default is 5 pixels
     """
 
-    cells = utils.get_cell_list_from_grid_param(params['grids'])
+    cells = get_cell_list_from_grid_param(params['grids'])
     for cell in cells:
         ppaths = ProjectPaths(params, grid=cell)
 
@@ -101,9 +105,9 @@ def coregister(params):
         ## angles files (ending in s.nc) are only in the brdf folder if <dlMethod> is 'GEE'
         if params['dlMethod'] == 'GEE':
             skip_flag += 's'
-        match_str = utils.skip_match(skip_flag)
+        match_str = skip_match(skip_flag)
 
-        image_list = utils.get_image_list_for_type(ppaths.ms, ['S2', 'LT05', 'LE07'], pattern=match_str)
+        image_list = get_image_list_for_type(ppaths.ms, ['S2', 'LT05', 'LE07'], pattern=match_str)
 
         if not image_list:
             logger.warning(f'  No images found for cell {cell}.')
@@ -115,7 +119,7 @@ def coregister(params):
             logger.info('making reference image...')
             ref_path = str(ref_path)
             ## Get the median over all Landsat 8 and 9 images
-            landsat_list = utils.get_image_list_for_type(ppaths.ms, ['LC08', 'LC09'], pattern=match_str)
+            landsat_list = get_image_list_for_type(ppaths.ms, ['LC08', 'LC09'], pattern=match_str)
 
             landsat_refs = [str(fn) for fn in landsat_list]
             logger.info(f'there are {len(landsat_refs)} landsat 8 & 9 images for reference')

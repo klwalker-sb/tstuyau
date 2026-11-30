@@ -14,22 +14,18 @@ from tqdm import tqdm
 
 from ..db import TuyauDataBase
 from ..handler import logger
-from . import utils
-from .date_utils import get_date_range, date_str_to_utc
+from .date_utils import date_str_to_utc, get_date_range
 from .io import TimeSeriesLoader
-from .lookup import SENSORS
-from .mask_utils import apply_masks_to_images, get_mask_kwargs
-from .project import ProjectPaths, get_tsdir_name, cleanup_tracker, get_raw_ts_dir
+from .mask_utils import get_mask_kwargs, mask_imgs_in_dir
+from .project import ProjectPaths, cleanup_tracker, get_raw_ts_dir
 from .spec_indices import SI_DICT
 from .time_series_utils import smooth
-from .utils import (get_cell_list_from_grid_param,
-                    get_sorted_brdf_images, 
-                    get_brdf_sort_kwargs, 
-                    get_family_from_name, 
-                    get_sensor_family,
-                    get_sensors,
-                    filter_images_by_date)
-                    
+from .utils import (
+    filter_images_by_date,
+    get_brdf_sort_kwargs,
+    get_cell_list_from_grid_param,
+    get_sorted_brdf_images,
+)
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
 
@@ -347,7 +343,7 @@ def reconstruct(params, cells=None, files=None, out_dir=None):
             masked_img_dir.mkdir(parents=True, exist_ok=True)
             filtered_images = filter_images_by_date(image_dict, rc['start_pad'], rc['end_pad'])
             logger.info(f'applying masks to {len(filtered_images)} images')
-            mask_imgs_in_dir(img_dir, mask_args, out_dir=None, images=filtered_images, params=None)
+            mask_imgs_in_dir(in_dir, mask_args, out_dir=masked_img_dir, images=filtered_images, params=None)
  
             image_dict = get_sorted_brdf_images(masked_img_dir, sensor_tags, skip_flag, sort_kwargs, names=file_names)
  

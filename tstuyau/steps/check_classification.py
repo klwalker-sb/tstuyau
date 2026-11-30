@@ -19,7 +19,6 @@ from .. import errors
 from ..handler import logger
 from . import date_utils, image_utils, lookup, prechecks, utils
 from .check_model_prep import make_and_score_model, make_variable_stack
-from .lookup import LC_CATS, SCHEMATIC_MODS
 from .mod_utils import (
     get_class_col,
     get_train_yrs_str,

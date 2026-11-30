@@ -622,14 +622,14 @@ def filter_temporal_noise_from_stable_cats(ts_files, cat, cat_idx, params, count
 
     elif cat in ['palm_forest', 'palm_for']:
         ## palm forest if majority out of palm-forest, grass-tree-mix and med-crop
-        npalmfor = store_count('palm_for', count_cache, lambda: (ts.isin(Llc_cats['palm_for'])).sum(dim="time").astype('uint8'))
+        npalmfor = store_count('palm_for', count_cache, lambda: (ts.isin(lc_cats['palm_for'])).sum(dim="time").astype('uint8'))
         ngtmix = store_count('gtmix', count_cache, lambda: (ts.isin(lc_cats['gtmix'])).sum(dim="time").astype('uint8'))
         nmedcrop = store_count('med_crops', count_cache, lambda: (ts.isin(lc_cats['med_crops'])).sum(dim="time").astype('uint8'))
         base_cat = np.where((npalmfor > ngtmix) & (npalmfor > nmedcrop), lc_cats['palm_for'][0], 0)
 
     elif cat in ['open_forest', 'open_for']:
         ## open forest if open_forest or shrub for at least 25% of ts and dense forest for the rest
-        nopenfor = store_count('open_for', count_cache, lambda: (ts.isin(Llc_cats['open_for'])).sum(dim="time").astype('uint8'))
+        nopenfor = store_count('open_for', count_cache, lambda: (ts.isin(lc_cats['open_for'])).sum(dim="time").astype('uint8'))
         nshrub = store_count('shrub', count_cache, lambda: (ts.isin(lc_cats['MedVeg_noncrop'])).sum(dim="time").astype('uint8'))
         ndensefor = store_count('dense_for', count_cache, lambda: (ts.isin(lc_cats['dense_for'])).sum(dim="time").astype('uint8'))
         base_cat = np.where(

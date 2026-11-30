@@ -512,7 +512,7 @@ def _resolve_ras_path(params, dict_in, map_prod):
     '''the raster for <map_prod>. If in the map dictionary its location is found with the 'loc' key, 
     otherwise, it is <map_prod>.tif and is looked for in the product directory'''
 
-    paths = ProjectPaths(params, grid=None)
+    ppaths = ProjectPaths(params, grid=None)
     map_dir = params['explore']['product_dir']
     if map_dir is None or map_dir == 'None':
         map_dir = ppaths.ancillary
@@ -525,7 +525,7 @@ def _resolve_ras_path(params, dict_in, map_prod):
         ras_path = f'{map_prod}.tif'   ##TODO: accomodate other raster types (.nc) 
 
     ras_path = Path(ras_path)
-    if Path(map_dir) not in ras_path.parents or parent:
+    if (Path(map_dir) not in ras_path.parents) and (Path(map_dir) not in ras_path.parent):
         ras_path = Path(map_dir) / ras_path     
     
  
@@ -572,7 +572,7 @@ def _summarize_cat(params, polys, out_dir, map_prod, dict_in, ras_path, sum_clas
                                 sum_classes=sum_classes, project_ver=params['project_ver'], mask_val=None,)
  
  
-def _summarize_cont(params, polys, out_dir, map_prod, ras_path):
+def _summarize_cont(params, polys, out_dir, map_prod, ras_path, summary_prefix):
     '''This is just an internal helper function to pass correct parameters to summarize_raster_cont() from summarize_raster()
      (passing through summarize_zones_cont() if <polys> ore passed in).
     '''

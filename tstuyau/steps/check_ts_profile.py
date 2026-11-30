@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
 import math
+from datetime import UTC, datetime
 from pathlib import Path
 
 import geopandas as gpd
@@ -1157,15 +1157,15 @@ def pre_post_separability(params, printdf=True):
         opt_dir = ppaths.optimization
 
     ## get seasons to divide datasets by season
-    dry_start_mo = datetime.strptime(f"2024 {params['calendar']['start_dry']}", '%Y %j').replace(tzinfo=timezone.utc).month
-    dry_end_mo = datetime.strptime(f"2024 {params['calendar']['end_dry']}", '%Y %j').replace(tzinfo=timezone.utc).month
+    dry_start_mo = datetime.strptime(f"2024 {params['calendar']['start_dry']}", '%Y %j').replace(tzinfo=UTC).month
+    dry_end_mo = datetime.strptime(f"2024 {params['calendar']['end_dry']}", '%Y %j').replace(tzinfo=UTC).month
     if dry_start_mo > dry_end_mo: 
         dry_months = [f"{mo:02d}" for mo in range(dry_start_mo,13)] + [f"{mo:02d}" for mo in range(1,(dry_end_mo+1))]
     else:
         dry_months = [f"{mo:02d}" for mo in range(dry_start_mo,dry_end_mo+1)]
     logger.info(f" getting dry season stats using months:{dry_months}")
-    wet_start_mo = datetime.strptime(f"2024 {params['calendar']['start_wet']}", '%Y %j').replace(tzinfo=timezone.utc).month
-    wet_end_mo = datetime.strptime(f"2024 {params['calendar']['end_wet']}", '%Y %j').replace(tzinfo=timezone.utc).month
+    wet_start_mo = datetime.strptime(f"2024 {params['calendar']['start_wet']}", '%Y %j').replace(tzinfo=UTC).month
+    wet_end_mo = datetime.strptime(f"2024 {params['calendar']['end_wet']}", '%Y %j').replace(tzinfo=UTC).month
     if wet_start_mo > wet_end_mo: 
         wet_months = [f"{mo:02d}" for mo in range(wet_start_mo,13)] + [f"{mo:02d}" for mo in range(1,(wet_end_mo+1))]
     else:

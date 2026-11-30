@@ -1,7 +1,8 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 import numpy as np
 
-dt_today = datetime.now(tz=timezone.utc).date()
+dt_today = datetime.now(tz=UTC).date()
 
 SENSORS = {
     # --- concrete products ---
@@ -116,7 +117,7 @@ SCHEMATIC_MODS={'pyall': {'col':'celPy1_LC32', 'col2':'NA'},
                 'clear_grass':{'col':'LCgrassP', 'col2':'LCgrass2', 'labels':['Grass_all','No-grass','Grass_clear']}
                }
 
-POLY_MODS={'firebreaks':{93:'firebreak', 93:'burnt other', 255: 'not burnt', 0:'no_data'}}
+POLY_MODS={'firebreaks':{93:'firebreak', 95:'burnt other', 255: 'not burnt', 0:'no_data'}}
 
 def get_schematic_mod(mod):
     '''

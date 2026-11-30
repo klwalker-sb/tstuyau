@@ -1,81 +1,89 @@
 import concurrent.futures
-from collections import OrderedDict
-from datetime import datetime, timezone
-import math
 import inspect
+import math
+from datetime import UTC, datetime
 from pathlib import Path
 
-from affine import Affine
 import dask
 import geowombat as gw
 import numpy as np
 import pandas as pd
 import rastercrf as rcrf
 import rasterio as rio
+import scipy.ndimage as ndi
+from affine import Affine
 from rasterio.enums import Resampling
+
 #from rasterio.warp import reproject
 from rasterio.vrt import WarpedVRT
-import scipy.ndimage as ndi
 from tqdm import tqdm
 
 from ..db import TuyauDataBase
-from .date_utils import date_str_to_utc
 from ..handler import logger
 from .constants import FILENAME_DATE_INDEX, FILENAME_DATE_INDEX_GEE
 from .gee_ingest import IngestFromGoogle
 from .io import extract_ref_profile
 from .lookup import MASKS, SENSORS
-from .mask_utils import buffer_mask, compute_cast_shadow, compute_self_shadow, extract_sun_angles, get_mask_kwargs
+from .mask_utils import (
+    buffer_mask,
+    compute_cast_shadow,
+    compute_self_shadow,
+    extract_sun_angles,
+    get_mask_kwargs,
+)
 from .processing_tracker import match_brdf_files_to_record, match_dl_files_to_record
 from .project import ProjectPaths
-from .utils import (get_cell_list_from_grid_param,
-                    get_sorted_images, 
-                    get_sensor_param_for_mask,
-                    filter_images_by_date,
-                    filter_images_by_sensor,
-                    get_sensor_code_from_filename, 
-                    expand_sensors, 
-                    get_sensor_family, 
-                    get_sensors,
-                    get_sensor_dirs,
-                    get_family_from_name)
+from .utils import (
+    expand_sensors,
+    filter_images_by_date,
+    filter_images_by_sensor,
+    get_cell_list_from_grid_param,
+    get_pending_gee_files,
+    get_sensor_dirs,
+    get_sensor_family,
+    get_sensor_family_from_filename,
+    get_sensor_param_for_mask,
+    get_sensors,
+    get_sorted_brdf_images,
+    get_sorted_images,
+)
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
 
 
 SHADOWCAST_DEFAULTS = {
-    'common': dict(
+    'common': {
         # --- decoding the native mask ---
-        min_cloud_conf=2,              # Landsat cloud confidence 1 low / 2 medium / 3 high
-        min_shadow_conf=1,             # Landsat shadow confidence needed to use the native shadow flag
-        use_cirrus=False,
-        use_dilated=False,             # Landsat: also count the native dilated-cloud bit as cloud
-        s2_cloud_classes=(8, 9),       # SCL classes counted as cloud
-        native_shadow_mode='candidate',  # 'off' | 'candidate' (extra evidence only) | 'all' (mask every flagged pixel)
-        use_terrain=True,              # keep terrain-shade pixels out of the shadow candidates if that mask exists
-        cloud_band='blue',             # growing clouds: image band ...
-        cloud_band_min=None,           # ... and minimum value (reflectance x 10000); None = no growing
+        'min_cloud_conf': 2,              # Landsat cloud confidence 1 low / 2 medium / 3 high
+        'min_shadow_conf': 1,             # Landsat shadow confidence needed to use the native shadow flag
+        'use_cirrus': False,
+        'use_dilated': False,             # Landsat: also count the native dilated-cloud bit as cloud
+        's2_cloud_classes': (8, 9),       # SCL classes counted as cloud
+        'native_shadow_mode': 'candidate',  # 'off' | 'candidate' (extra evidence only) | 'all' (mask every flagged pixel)
+        'use_terrain': True,              # keep terrain-shade pixels out of the shadow candidates if that mask exists
+        'cloud_band': 'blue',             # growing clouds: image band ...
+        'cloud_band_min': None,           # ... and minimum value (reflectance x 10000); None = no growing
         # --- cast_cloud_shadows ---
-        dark_nir=700., dark_swir2=800.,
-        shadow_match_nir=350., shadow_match_swir2=600.,   # stricter thresholds used only to choose WHERE the shadow is
-        min_similarity=0.11, min_inside=0.3, h_min=200., h_max=12000., max_samples=20000,
-        project_core=True, rel_dark=None, rel_win=151,
-        buffer_min_px=1, min_cloud_px=1,
-        shadow_grow_px=0, shadow_nir_max=1000., shadow_swir2_max=900.,
+        'dark_nir': 700., 'dark_swir2': 800.,
+        'shadow_match_nir': 350., 'shadow_match_swir2': 600.,   # stricter thresholds used only to choose WHERE the shadow is
+        'min_similarity': 0.11, 'min_inside': 0.3, 'h_min': 200., 'h_max': 12000., 'max_samples': 20000,
+        'project_core': True, 'rel_dark': None, 'rel_win': 151,
+        'buffer_min_px': 1, 'min_cloud_px': 1,
+        'shadow_grow_px': 0, 'shadow_nir_max': 1000., 'shadow_swir2_max': 900.,
         # --- bigger-than-cell native mask ---
-        pad_height=0,                  # max cloud height (m) looked for OUTSIDE the cell; 0 = mask is the cell's grid
+        'pad_height': 0,                  # max cloud height (m) looked for OUTSIDE the cell; 0 = mask is the cell's grid
         # --- run control ---
-        verbose=True,                  # per-image summary and the five largest cloud objects in the log
-        raise_errors=False,            # True: stop at the first failing image instead of marking it 'ERROR'
-    ),
-    'landsat': dict(
-        cloud_dilate=2, shadow_dilate=1, step_px=2, min_obj_px=10, edge_grow_px=0, cloud_grow_px=0,
-        native_shadow_mode='all', min_shadow_conf=1, shadow_grow_px=0, pad_height=0,
-    ),
-    'sentinel-2': dict(
-        cloud_dilate=5, shadow_dilate=2, step_px=4, min_obj_px=30, buffer_min_px=10, cloud_grow_px=50, edge_grow_px=15,
-        native_shadow_mode='candidate', min_shadow_conf=2, shadow_grow_px=50, pad_height=6000,
-    ),
+        'verbose': True,                  # per-image summary and the five largest cloud objects in the log
+        'raise_errors': False,            # True: stop at the first failing image instead of marking it 'ERROR'
+    },
+    'landsat': {
+        'cloud_dilate': 2, 'shadow_dilate': 1, 'step_px': 2, 'min_obj_px': 10, 'edge_grow_px': 0, 'cloud_grow_px': 0,
+        'native_shadow_mode': 'all', 'min_shadow_conf': 1, 'shadow_grow_px': 0, 'pad_height': 0,
+    },
+    'sentinel-2': {
+        'cloud_dilate': 5, 'shadow_dilate': 2, 'step_px': 4, 'min_obj_px': 30, 'buffer_min_px': 10, 'cloud_grow_px': 50, 'edge_grow_px': 15,
+        'native_shadow_mode': 'candidate', 'min_shadow_conf': 2, 'shadow_grow_px': 50, 'pad_height': 6000,
+    },
 }
 
 def get_shadowcast_settings(params, sensor):
@@ -369,9 +377,9 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                         'compress': 'lzw'}
 
     if params['dlMethod'] == 'GEE':
-        sort_kwargs = dict(date_start=0, date_end=8, date_pos=FILENAME_DATE_INDEX_GEE, prepend_str='netcdf:')
+        sort_kwargs = {'date_start': 0, 'date_end': 8, 'date_pos': FILENAME_DATE_INDEX_GEE, 'prepend_str': 'netcdf:'}
     else:
-        sort_kwargs = dict(date_start=0, date_end=8, date_pos=FILENAME_DATE_INDEX, prepend_str='')
+        sort_kwargs = {'date_start': 0, 'date_end': 8, 'date_pos': FILENAME_DATE_INDEX, 'prepend_str': ''}
 
     image_dict = get_sorted_brdf_images(ppaths.ms, params['masking']['sat_sensors'],
                                         params['masking']['skip_flag'], sort_kwargs)
@@ -422,7 +430,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                 except Exception:
                     continue
                 # The image date
-                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=timezone.utc)
+                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=UTC)
                 file_time_list.append(fn)
                 image_dates.append(fn_dt)
 
@@ -437,7 +445,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                         pass
                 except Exception:
                     continue
-                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=timezone.utc)
+                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=UTC)
                 if len(list(set(image_dates + [fn_dt]))) > batch_size:
                     break
                 file_time_list.append(fn)
@@ -471,7 +479,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                 except Exception as e:
                     logger.warning(f'ERROR opening file {fn}: {e}')
             image_dates = [datetime.strptime(Path(fn).name.split('_')[3][:8], 
-                                             '%Y%m%d').replace(tzinfo=timezone.utc) for fn in file_time_list]
+                                             '%Y%m%d').replace(tzinfo=UTC) for fn in file_time_list]
             if len(list(set(file_time_list))) == batch_size:
                 break
             bfidx -= 1
@@ -620,7 +628,7 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
     else:
         file_to_scene = match_dl_files_to_record(input_dir, processing_db)
     ## a folder (e.g. brdf) can hold multiple sensors, so filter by sensor
-    file_to_scene = {p: s for p, s in file_to_scene.items() if get_family_from_name(s) == sensor}
+    file_to_scene = {p: s for p, s in file_to_scene.items() if get_sensor_family_from_filename(s) == sensor}
     logger.info(f'{sensor}: preparing cloud shadow masks for {len(file_to_scene)} images')
  
     ## --- sun / view angles: check once for the scenes about to be masked, extract if any are missing ---
@@ -869,7 +877,7 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None,
     out_dir = in_dir.parent/'comp'
     out_dir.mkdir(exist_ok=True, parents=True)
     
-    sort_kwargs = dict(date_start=0, date_end=8, date_pos=FILENAME_DATE_INDEX, prepend_str='')
+    sort_kwargs = {'date_start': 0, 'date_end': 8, 'date_pos': FILENAME_DATE_INDEX, 'prepend_str': ''}
     image_dict = get_sorted_images(in_dir, f'*{mask_name}.tif', sort_kwargs, names=None)
     
     if start_date:
@@ -880,8 +888,8 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None,
         logger.warning(f'No {mask_name} masks found in {in_dir} for the requested dates/sensors.')
         return None, None, None
 
-    if ddd:
-        #sort images in list to remove those with skip_flag in file name...
+    #if ddd:
+    #    #sort images in list to remove those with skip_flag in file name...
         
     files = list(image_dict.keys())
     dates = list(image_dict.values())

@@ -1,7 +1,7 @@
 import calendar
 from calendar import month_abbr, monthrange
 from collections import namedtuple
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import geopandas as gpd
@@ -9,13 +9,14 @@ import geowombat as gw
 import numpy as np
 import pandas as pd
 
-from .constants import FILENAME_DATE_INDEX
-from .utils import expand_sensors, get_family_from_name
 from ..handler import logger
+from .constants import FILENAME_DATE_INDEX
+from .utils import expand_sensors, get_sensor_family_from_filename
+
 
 def date_str_to_utc(date_str):
     '''<YYYY-MM-DD> string -> tz-aware (UTC) datetime.'''
-    return datetime.strptime(date_str, '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    return datetime.strptime(date_str, '%Y-%m-%d').replace(tzinfo=UTC)
 
 def get_date_range(year,period,params,return_type='ymd',padded=False):
     '''returns start and stop dates for mapping period 
@@ -30,9 +31,9 @@ def get_date_range(year,period,params,return_type='ymd',padded=False):
     '''
 
     ## start of the year is the first day of the starting calendar month
-    start_of_yr = datetime(year, params['calendar']['first_mo'], 1, tzinfo=timezone.utc)
+    start_of_yr = datetime(year, params['calendar']['first_mo'], 1, tzinfo=UTC)
     ## end of the year is 364 days from the start of the year
-    end_of_yr = datetime(year, params['calendar']['first_mo'], 1, tzinfo=timezone.utc) + timedelta(364)
+    end_of_yr = datetime(year, params['calendar']['first_mo'], 1, tzinfo=UTC) + timedelta(364)
     
     if period == 'yr':
         start_date = start_of_yr
@@ -45,7 +46,7 @@ def get_date_range(year,period,params,return_type='ymd',padded=False):
             start_yr = year
         else:
             start_yr = year + 1
-        start_date = datetime(start_yr, month1_num, 1, tzinfo=timezone.utc)
+        start_date = datetime(start_yr, month1_num, 1, tzinfo=UTC)
         ## if single month, end month is same as start month. But period can be range (e.g. 'JanMar') 
         end_month = month1_num if len(period) == 3 else list(month_abbr).index(period[-3:])
         if end_month >= params['calendar']['first_mo']:
@@ -53,14 +54,14 @@ def get_date_range(year,period,params,return_type='ymd',padded=False):
         else:
             end_yr = year + 1
         last_day = monthrange(end_yr, end_month)[1]
-        end_date = datetime(end_yr, end_month, last_day, tzinfo=timezone.utc)
+        end_date = datetime(end_yr, end_month, last_day, tzinfo=UTC)
     elif any (q in period for q in ['Q1','Q2','Q3','Q4']):
         quarter = int(period.split('Q')[1][0])
         qend = quarter * 91
         qstart = qend - 91
 
-        start_date = datetime(year, params['calendar']['first_mo'], 1, tzinfo=timezone.utc) + timedelta(qstart)
-        end_date = datetime(year, params['calendar']['first_mo'], 1, tzinfo=timezone.utc) + timedelta(qend)
+        start_date = datetime(year, params['calendar']['first_mo'], 1, tzinfo=UTC) + timedelta(qstart)
+        end_date = datetime(year, params['calendar']['first_mo'], 1, tzinfo=UTC) + timedelta(qend)
     else:
         if period == 'wet':
             doys = [int(params['calendar']['start_wet']), int(params['calendar']['end_wet'])]
@@ -71,15 +72,15 @@ def get_date_range(year,period,params,return_type='ymd',padded=False):
         if padded:
             doys = [doys[0] - params['feature_model']['pheno_pad_days'][0], doys[1] + params['feature_model']['pheno_pad_days'][1]]
 
-        if datetime((int(year) + 1), 1, 1, tzinfo=timezone.utc) + timedelta(days=doys[0] - 1) > end_of_yr:
-            start_date = datetime((int(year)), 1, 1, tzinfo=timezone.utc) + timedelta(days=(doys[0] - 1))
+        if datetime((int(year) + 1), 1, 1, tzinfo=UTC) + timedelta(days=doys[0] - 1) > end_of_yr:
+            start_date = datetime((int(year)), 1, 1, tzinfo=UTC) + timedelta(days=(doys[0] - 1))
         else:
-            start_date = datetime((int(year) + 1), 1, 1, tzinfo=timezone.utc) + timedelta(days=(doys[0]  - 1))
+            start_date = datetime((int(year) + 1), 1, 1, tzinfo=UTC) + timedelta(days=(doys[0]  - 1))
 
-        if datetime((int(year) + 1), 1, 1, tzinfo=timezone.utc) + timedelta(days=doys[1] - 1) > end_of_yr:
-            end_date = datetime((int(year)), 1, 1, tzinfo=timezone.utc) + timedelta(days=(doys[1] - 1))
+        if datetime((int(year) + 1), 1, 1, tzinfo=UTC) + timedelta(days=doys[1] - 1) > end_of_yr:
+            end_date = datetime((int(year)), 1, 1, tzinfo=UTC) + timedelta(days=(doys[1] - 1))
         else:
-            end_date = datetime((int(year) + 1), 1, 1, tzinfo=timezone.utc) + timedelta(days=(doys[1] - 1))
+            end_date = datetime((int(year) + 1), 1, 1, tzinfo=UTC) + timedelta(days=(doys[1] - 1))
 
     if return_type == 'doy':
         return int(start_date.strftime("%Y%j")), int(end_date.strftime("%Y%j"))
@@ -99,14 +100,14 @@ def get_img_date(img, ts_type, img_type):
         parts = img_base.split('.')
         year, month, n = int(parts[2]), int(parts[3]), int(parts[4])
         day = min(n * step, monthrange(year, month)[1])     # last pentad/dekad stops at month end (incl. leap Feb)
-        return datetime(year, month, day, tzinfo=timezone.utc).strftime('%Y%j')
+        return datetime(year, month, day, tzinfo=UTC).strftime('%Y%j')
 
     if not expand_sensors(img_type):
         logger.warning(f'Unrecognized img_type {img_type!r} (ts_type={ts_type!r}): use a SENSORS key or CHIRPS-<pentad|dekad|daily>')
         return None
     
     # raw Sentinel-2 downloads have the date in token 2; everything else (incl. brdf output) uses FILENAME_DATE_INDEX
-    is_s2_download = get_family_from_name(img_base) == 'sentinel-2' and 'brdf' not in img_base
+    is_s2_download = get_sensor_family_from_filename(img_base) == 'sentinel-2' and 'brdf' not in img_base
     pos = 2 if is_s2_download else FILENAME_DATE_INDEX
     dt = datetime.strptime(img_base.split('_')[pos][:8], '%Y%m%d')
     return dt.strftime('%Y%j')
@@ -144,7 +145,7 @@ def get_grid_years(time_names):
 
 
 def time_names_to_frame(time_names):
-    return pd.DataFrame(data=range(0, len(time_names)), columns=['image_index'], index=time_names)
+    return pd.DataFrame(data=range(len(time_names)), columns=['image_index'], index=time_names)
 
 
 def get_sample_years(df, image_name, time_names):
@@ -177,21 +178,21 @@ def filter_tile_groups(tile_list, start, end):
     """
 
     # Get the Julian days
-    start_jd = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=timezone.utc)
-    end_jd = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    start_jd = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=UTC)
+    end_jd = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=UTC)
 
     # Filter the list by the requested time slice
     return [fn_tuple[1] for fn_tuple in tile_list
-            if (datetime.strptime(str(fn_tuple[0]), '%Y%j').replace(tzinfo=timezone.utc) >= start_jd)
-            and (datetime.strptime(str(fn_tuple[0]), '%Y%j').replace(tzinfo=timezone.utc) <= end_jd)]
+            if (datetime.strptime(str(fn_tuple[0]), '%Y%j').replace(tzinfo=UTC) >= start_jd)
+            and (datetime.strptime(str(fn_tuple[0]), '%Y%j').replace(tzinfo=UTC) <= end_jd)]
 
 
 def date_attrs_to_datetime(year, month, day):
-    return datetime.strptime(f"{year:d}-{month}-{day}", '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    return datetime.strptime(f"{year:d}-{month}-{day}", '%Y-%m-%d').replace(tzinfo=UTC)
 
 
 def julian_attrs_to_datetime(jd):
-    return datetime.strptime(str(jd), '%Y%j').replace(tzinfo=timezone.utc)
+    return datetime.strptime(str(jd), '%Y%j').replace(tzinfo=UTC)
 
 
 def date_to_julian(date):
@@ -209,7 +210,7 @@ def date_to_julian(date):
     if isinstance(date, datetime):
         dt = date
     else:
-        dt = datetime.strptime(date, '%Y%m%d').replace(tzinfo=timezone.utc)
+        dt = datetime.strptime(date, '%Y%m%d').replace(tzinfo=UTC)
 
     doy = dt.timetuple().tm_yday
 
@@ -235,7 +236,7 @@ def check_day_dist(dta, dtb, max_days):
     max_month_days = monthrange(dta.year, dtb.month)[1]
     month_day = min(dtb.day, max_month_days)
 
-    dtc = datetime.strptime(f'{dta.year}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    dtc = datetime.strptime(f'{dta.year}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=UTC)
 
     if abs(dta - dtc).days <= max_days:
         return True
@@ -244,7 +245,7 @@ def check_day_dist(dta, dtb, max_days):
     max_month_days = monthrange(dta.year-1, dtb.month)[1]
     month_day = min(dtb.day, max_month_days)
 
-    dtc = datetime.strptime(f'{dta.year-1}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    dtc = datetime.strptime(f'{dta.year-1}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=UTC)
 
     if abs(dta - dtc).days <= max_days:
         return True
@@ -253,7 +254,7 @@ def check_day_dist(dta, dtb, max_days):
     max_month_days = monthrange(dta.year+1, dtb.month)[1]
     month_day = min(dtb.day, max_month_days)
 
-    dtc = datetime.strptime(f'{dta.year+1}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    dtc = datetime.strptime(f'{dta.year+1}-{dtb.month}-{month_day}', '%Y-%m-%d').replace(tzinfo=UTC)
 
     return abs(dta - dtc).days <= max_days
 
@@ -273,8 +274,8 @@ def prepare_x(X, start, end, skip):
         X information (namedtuple)
     """
 
-    start_dt = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=timezone.utc)
-    end_dt = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    start_dt = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=UTC)
+    end_dt = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=UTC)
 
     xd = [1000]
     dist = 1000
@@ -300,7 +301,7 @@ def prepare_x(X, start, end, skip):
     start_orig_idx = np.argmin(np.abs(dates - start_dt))
     end_orig_idx = np.argmin(np.abs(dates - end_dt))
 
-    skip_orig_idx = np.array([i for i in range(0, indices_series.shape[0])
+    skip_orig_idx = np.array([i for i in range(indices_series.shape[0])
                               if start_dt <= indices_series.index[i].to_pydatetime() <= end_dt],
                              dtype='uint64')
 
@@ -310,7 +311,7 @@ def prepare_x(X, start, end, skip):
     py_dates_slice = dates_smooth[start_idx:end_idx]
 
     ###########################################################################################
-    interp_idx = np.array([dtidx for dtidx in range(0, dates_smooth.shape[0])
+    interp_idx = np.array([dtidx for dtidx in range(dates_smooth.shape[0])
                            if (dates_smooth[dtidx].timetuple().tm_mday == 1) or
                            (dates_smooth[dtidx].timetuple().tm_mday % skip == 0)],
                           dtype='uint64')
@@ -326,7 +327,7 @@ def prepare_x(X, start, end, skip):
     ###########################################################################################
 
     # Get the indices for the time series interval
-    skip_idx = np.array([dtidx for dtidx in range(0, py_dates_slice.shape[0])
+    skip_idx = np.array([dtidx for dtidx in range(py_dates_slice.shape[0])
                          if (py_dates_slice[dtidx].timetuple().tm_mday == 1) or
                          (py_dates_slice[dtidx].timetuple().tm_mday % skip == 0)],
                         dtype='uint64')

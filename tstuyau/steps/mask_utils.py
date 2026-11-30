@@ -2,6 +2,7 @@ import random
 import re
 import shutil
 import string
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import cv2
@@ -17,17 +18,22 @@ from geowombat.core import dask_to_xarray
 from geowombat.data import srtm30m_bounding_boxes
 from geowombat.moving import moving_window
 from geowombat.radiometry.topo import calc_aspect_delayed, calc_slope_delayed
+
 #from rastercrf.util import columns_to_nd, nd_to_columns, scale_min_max, transform_data
 from rasterio.windows import Window
 from scipy.ndimage import binary_dilation
 from scipy.ndimage import rotate as ndi_rotate
-import xml.etree.ElementTree as ET
 
 from ..handler import logger
 from .io import default_profile_netcdf, extract_profile_geotif
 from .lookup import MASKS
 from .project import ProjectPaths
-from .utils import get_cell_list_from_grid_param, get_sensor_param_for_mask, get_sensors, get_sensor_family
+from .utils import (
+    get_cell_list_from_grid_param,
+    get_sensor_family,
+    get_sensor_param_for_mask,
+    get_sensors,
+)
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
 
@@ -218,9 +224,8 @@ def mask_imgs_in_dir(img_dir, mask_args, out_dir=None, images=None, params=None)
     mask_stop = mask_args['mask_stop']
 
     set_chunks = None
-    if params:
-        if params['reconstruct']['chunks']:
-            set_chunks = params['reconstruct']['chunks']
+    if params and params['reconstruct']['chunks']:
+        set_chunks = params['reconstruct']['chunks']
     if (set_chunks is None) or (set_chunks == 'None'):
         set_chunks = 512
     

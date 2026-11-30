@@ -1,11 +1,14 @@
 from dataclasses import dataclass, field
+
 import numpy as np
 import rasterio as rio
 import xarray as xr
 from rasterio.windows import Window, from_bounds
 from scipy.ndimage import maximum_filter
+
 from ..handler import logger
 from .lookup import LC_CATS
+
 
 @dataclass
 class FilterTsArgs:
@@ -31,7 +34,7 @@ def get_regional_filter(idx,samp_ras,filter_list,filter_file):
     apply_to = filter_list[idx]
     if is_region_filter_active(apply_to):
         logger.info(f'applying priority filter to region(s) {apply_to}')     
-        if isinstance(apply_to, str) or isinstance(apply_to, int):
+        if isinstance(apply_to, (str, int)):
             apply_to = [apply_to]
         with rio.open(filter_file) as region_src:
             window = from_bounds(
@@ -74,8 +77,8 @@ def get_most_frequent_cat_in_timeseries(cats, ts, cat_dict=None):
         or a custom dictionary for other products
         '''
 
-        if cat_dic is None:
-            cat_dic = LC_CATS
+        if cat_dict is None:
+            cat_dict = LC_CATS
         
         logger.info(f'getting stable base for {cats}')
         similar_cat_array = xr.DataArray(cat_dict[cats], dims=["lc"], coords={"lc": cat_dict[cats]})
@@ -94,8 +97,8 @@ def mark_forest_edges(ts_single, cat_dict=None):
     '''
     logger.info('retouching forest edge...')
 
-    if cat_dic is None:
-        cat_dic = LC_CATS
+    if cat_dict is None:
+        cat_dict = LC_CATS
         
     first_mat_val = cat_dict['first_mature']
     open_forest_val =  cat_dict['open_for'][0]
@@ -104,9 +107,9 @@ def mark_forest_edges(ts_single, cat_dict=None):
     input_is_np = isinstance(ts_single, np.ndarray)
     ts_da = xr.DataArray(ts_single) if input_is_np else ts_single
 
-    forest_mask = xr.where(ts_single > int(first_mat_val), 1, 9)
+    forest_mask = xr.where(ts_da > int(first_mat_val), 1, 9)
     edge_values = maximum_filter(forest_mask.values, size=3)
     edge = xr.DataArray(edge_values, coords=forest_mask.coords, dims=forest_mask.dims)
-    final = ts_single.where((~ts_single.isin(mature_forest)) | (edge == 1), open_forest_val)
+    final = ts_single.where((~ts_da.isin(mature_forest)) | (edge == 1), open_forest_val)
 
     return final.values if input_is_np else final

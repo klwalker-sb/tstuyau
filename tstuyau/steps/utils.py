@@ -1,22 +1,25 @@
 import csv
 import random
-from pathlib import Path
 import string
-from collections import OrderedDict, namedtuple
-import cv2
+from collections import OrderedDict
 from datetime import datetime
+from pathlib import Path
+
+import cv2
 import geowombat as gw
 import numpy as np
 from affine import Affine
 from geowombat.core import ndarray_to_xarray
 
-from .constants import (FILENAME_DATE_END_INDEX, 
-                        FILENAME_DATE_INDEX, 
-                        FILENAME_DATE_INDEX_GEE,
-                        FILENAME_DATE_START_INDEX, 
-                        FILENAME_SENSOR_INDEX)
-from .lookup import SENSORS, SENSOR_FAMILIES
 from ..handler import logger
+from .constants import (
+    FILENAME_DATE_END_INDEX,
+    FILENAME_DATE_INDEX,
+    FILENAME_DATE_INDEX_GEE,
+    FILENAME_DATE_START_INDEX,
+    FILENAME_SENSOR_INDEX,
+)
+from .lookup import SENSOR_FAMILIES, SENSORS
 
 _NON_IMAGE_TOKENS = ('angles', 'sharp')
 
@@ -74,7 +77,7 @@ def get_sensor_code_from_filename(path, pos=FILENAME_SENSOR_INDEX, split_by='_')
     parts = Path(path).name.split(split_by)
     return parts[pos] if len(parts) > pos else ''
 
-def get_family_from_name(name):
+def get_sensor_family_from_filename(name):
     ''''landsat' / 'sentinel-2' from a file name or scene id (looks at the first two tokens).'''
     tokens = Path(str(name)).name.split('_')[:2]
     for fam, key in SENSOR_FAMILIES.items():
@@ -96,7 +99,7 @@ def get_full_numpix(params):
     params['buffer'] and params['res'] (all m).'''
     buffer_m = float(params.get('buffer') or 0)
     side_px = (float(params['grid_size']) + 2 * buffer_m) / float(params['res'])
-    n = int(round(side_px ** 2))
+    n = round(side_px ** 2)
     return {fam: n for fam in get_sensors('All')}      # {'sentinel-2': n, 'landsat': n}
 ###################################################################################################
 ### image list and filter helpers
@@ -145,8 +148,8 @@ def get_brdf_sort_kwargs(params):
         date_pos, prepend_str = FILENAME_DATE_INDEX_GEE, 'netcdf:'
     else:
         date_pos, prepend_str = FILENAME_DATE_INDEX, ''
-    return dict(date_start=FILENAME_DATE_START_INDEX, date_end=FILENAME_DATE_END_INDEX,
-                date_pos=date_pos, prepend_str=prepend_str)
+    return {'date_start': FILENAME_DATE_START_INDEX, 'date_end': FILENAME_DATE_END_INDEX,
+                'date_pos': date_pos, 'prepend_str': prepend_str}
 
 def sort_images_by_date(image_path, image_wildcard, date_pos=0, date_start=0, date_end=8, split_by= '_', 
                         date_format='%Y%m%d', file_list=None, prepend_str=None):
@@ -258,7 +261,7 @@ def check_missed_nodata(array, nodataval):
 
         if idx.shape[0] > 0:
 
-            for i in range(0, array.shape[0]):
+            for i in range(array.shape[0]):
 
                 if axis == 0:
                     array[i, :, idx] = nodataval

@@ -1,15 +1,14 @@
+import calendar
 import copy
 import csv
-import calendar
-from collections import namedtuple
 import datetime
 import glob
 import math
-from pathlib import Path
-import re
 import statistics
+from collections import namedtuple
+from pathlib import Path
 
-import geowombat as gw
+#import geowombat as gw
 import numpy as np
 import pandas as pd
 import rasterio as rio
@@ -17,12 +16,19 @@ from rasterio.io import MemoryFile
 from rasterio.merge import merge
 
 from ..handler import logger
+from .check_reconstruction import reconstruct
 from .date_utils import get_date_range
 from .pheno import prep_pheno_bands, prep_ts_variable_bands
 from .processing_tracker import get_processing_db, match_brdf_files_to_record
-from .project import ProjectPaths, get_tsdir_name, get_raw_ts_dir
+from .project import ProjectPaths, get_raw_ts_dir, get_tsdir_name
 from .texture import make_glcm
-from .utils import get_cell_list_from_grid_param, get_sorted_brdf_images, get_full_numpix, get_family_from_name
+from .utils import (
+    get_brdf_sort_kwargs,
+    get_cell_list_from_grid_param,
+    get_sensor_family_from_filename,
+    get_full_numpix,
+    get_sorted_brdf_images,
+)
 
 ALL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 MONTH_NUMS = {m: i + 1 for i, m in enumerate(ALL_MONTHS)}
@@ -136,15 +142,6 @@ def get_sample_image_at_date(si_vars, img_dir, start_yr, start_mo, comp_band_nam
  
     return comp_band_names, ras_list
 
-
-def get_sensor_family(name):
-    '''Sensor family ('S2', 'LANDSAT', ...) from a brdf file name like L3B_S2B_..._coreg.nc; 'OTHER' if unrecognized.'''
-    for family, pattern in FAMILY_PATTERNS:
-        if re.search(pattern, Path(name).name):
-            return family
-    return 'OTHER'
-
-    
 def get_scene_candidates(ppaths, params, cell=None, min_valid_pct=90, min_filesize_pct=80, full_numpix=None):
     '''
     brdf .nc files that can be used for month-day samples -> {file name: Scene(dt, size in bytes, numpix)}.
@@ -197,7 +194,7 @@ def get_scene_candidates(ppaths, params, cell=None, min_valid_pct=90, min_filesi
  
     families = {}
     for n in cands:
-        families.setdefault(get_family_from_name(n), []).append(n)
+        families.setdefault(get_sensor_family_from_filename(n), []).append(n)
  
     kept = {}
     for fam, names in families.items():
@@ -487,7 +484,7 @@ def make_ts_composite_single(ppaths, params, cell=None):
             comp_band_names, ras_list = get_monthly_raw(day_bands, ppaths, params, cell, model_yr, start_mo, comp_band_names,
                                                         ras_list, tmpout_dir / 'monthly_raw', si)
         else:
-            comp_band_names, ras_list = get_monthly_ts(day_bands, ppaths.ts / si, model_yr, start_mo, comp_band_names, ras_list)
+            comp_band_names, ras_list = get_monthly_raw(day_bands, ppaths.ts / si, model_yr, start_mo, comp_band_names, ras_list)
  
     glcm_vars = [siv for siv in si_vars if 'glcm' in siv]
     if len(glcm_vars) > 0:
@@ -708,7 +705,7 @@ def mosaic_cells(params, out_path=None):
                     out_path = Path(out_dir) / f"{Path(params['grids']).stem}_{params['classify']['name']}.tif"
             else:
                 logger.warning("if using params['grids'], needs to be a list, a string like 'Tile9'," 
-                               f"or the path of a .csv file containing the cell list")
+                               "or the path of a .csv file containing the cell list")
             cells = []
             with open(cell_list, newline='') as cell_file:
                 for row in csv.reader(cell_file):
@@ -743,7 +740,7 @@ def mosaic_cells(params, out_path=None):
             else: 
                 comp_path = ppaths.ms.parent / params['classify']['comp_dir']
             if not comp_path.is_dir:
-                logger.warning(f"comp_dir {comp_dir} does not exist. Use 'input_dir' for 'comp' folder in main directory,"
+                logger.warning(f"comp_path {comp_path} does not exist. Use 'input_dir' for 'comp' folder in main directory,"
                                f" 'backup' for 'comp' folder in backup directory (with optional subfolder set as local_dir)"
                                f" 'tmp' for 'comp' folder in scratch drive, any other string for sub folder in the main directory"
                                f" or the directory that is the parent of all cell files"
@@ -848,7 +845,7 @@ def mosaic_cells(params, out_path=None):
 
     else:
         logger.warning("OOPS -- Sorry -- this script has not been finished! - "
-                       f"you can save the mosaic for now by setting classify:save_mosaic = True")
+                       "you can save the mosaic for now by setting classify:save_mosaic = True")
         ## TODO: add vrt method
 
     if params['buffer']:
