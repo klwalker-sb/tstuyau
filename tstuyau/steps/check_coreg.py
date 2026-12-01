@@ -1,5 +1,5 @@
 import shutil
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import geowombat as gw
@@ -31,7 +31,7 @@ def expand_time(dataset):
     attrs['transform'] = Affine(*attrs['transform'])
     attrs['res'] = tuple(attrs['res'])
     ## Get the date
-    file_date = datetime.strptime(Path(dataset.encoding['source']).stem.split('_')[3], '%Y%m%d').replace(tzinfo=UTC)
+    file_date = datetime.strptime(Path(dataset.encoding['source']).stem.split('_')[3], '%Y%m%d').replace(tzinfo=timezone.utc)
     darray = (
         dataset
         .to_array()

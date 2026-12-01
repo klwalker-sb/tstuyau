@@ -1,11 +1,9 @@
 import concurrent.futures
 import inspect
 import math
-import re
-from calendar import month_abbr
 from collections import OrderedDict
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import dask
@@ -25,17 +23,19 @@ from tqdm import tqdm
 from ..db import TuyauDataBase
 from ..handler import logger
 from .constants import FILENAME_DATE_INDEX, FILENAME_DATE_INDEX_GEE
+from .date_utils import assign_obs_to_periods, get_period_table
 from .gee_ingest import IngestFromGoogle
 from .io import extract_ref_profile
 from .lookup import MASKS, SENSORS
-from .date_utils import get_date_range, get_period_table, assign_obs_to_periods
 from .mask_utils import (
     AGG_MASK_PRODUCTS,
     buffer_mask,
     compute_cast_shadow,
+    compute_cloud_crf,
     compute_self_shadow,
     extract_sun_angles,
     get_mask_kwargs,
+    get_masked_and_valid,
 )
 from .processing_tracker import match_brdf_files_to_record, match_dl_files_to_record
 from .project import ProjectPaths
@@ -52,7 +52,7 @@ from .utils import (
     get_sensor_prefixes,
     get_sensors,
     get_sorted_brdf_images,
-    parse_image_params_from_filename
+    parse_image_params_from_filename,
 )
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
@@ -437,7 +437,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                 except Exception:
                     continue
                 # The image date
-                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=UTC)
+                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=timezone.utc)
                 file_time_list.append(fn)
                 image_dates.append(fn_dt)
 
@@ -452,7 +452,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                         pass
                 except Exception:
                     continue
-                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=UTC)
+                fn_dt = datetime.strptime(Path(fn).name.split('_')[3][:8], '%Y%m%d').replace(tzinfo=timezone.utc)
                 if len(list(set(image_dates + [fn_dt]))) > batch_size:
                     break
                 file_time_list.append(fn)
@@ -486,7 +486,7 @@ def mask_clouds_CRF(params, ppaths, processing_db):
                 except Exception as e:
                     logger.warning(f'ERROR opening file {fn}: {e}')
             image_dates = [datetime.strptime(Path(fn).name.split('_')[3][:8], 
-                                             '%Y%m%d').replace(tzinfo=UTC) for fn in file_time_list]
+                                             '%Y%m%d').replace(tzinfo=timezone.utc) for fn in file_time_list]
             if len(list(set(file_time_list))) == batch_size:
                 break
             bfidx -= 1
@@ -873,7 +873,7 @@ def _read_group(files, shape, mask_val):
         with rio.open(f) as src:
             if (src.height, src.width) != shape:
                 raise ValueError(f'{Path(f).name} is {(src.height, src.width)}, expected {shape}')
-            m, v = _masked_and_valid(src.read(1), mask_val, 255 if src.nodata is None else src.nodata)
+            m, v = get_masked_and_valid(src.read(1), mask_val, 255 if src.nodata is None else src.nodata)
         g_masked |= m
         g_valid |= v
     return g_masked, g_valid
@@ -917,8 +917,7 @@ def get_counts_for_aggregation_period(obs, shape, mask_val, bounds, gap_on='clea
     }
     
 def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end_date=None, image_type=None,
-                        post_proc=False, skip_flag=None, stacking=None,
-                        outputs=['count', 'per_masked', 'num_clear'], gap_on='clear', year_start=1):
+            post_proc=False, skip_flag=None, stacking=None, outputs=None, gap_on='clear', params=None):
     '''
     Aggregates individual masks into summary rasters.
     Writes geotif files for the products in the <outputs> list (options are in mask_utils.AGG_MASK_PRODUCTS) 
@@ -934,7 +933,11 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
     Returns dictionary of product paths, with path to geotiff for each product in <output> 
         and one 'summary' path to a CSV of per-period raster averages}. If no masks are found, returns {}.
     '''
+    if outputs is None:
+        outputs = ['count', 'per_masked', 'num_clear']
     stacking = None if stacking in (None, '', 'None', 'False', False) else str(stacking)
+    if stacking is not None and params is None:
+        raise ValueError('params is needed for stacking (need calendar settings)')
     outputs = [outputs] if isinstance(outputs, str) else list(outputs)
     if bad := [o for o in outputs if o not in AGG_MASK_PRODUCTS]:
         raise ValueError(f'unknown outputs {bad}; choose from {list(AGG_MASK_PRODUCTS)}')
@@ -989,7 +992,7 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
     dates = list(image_dict.values())
     first = pd.Timestamp(start_date) if start_date else pd.Timestamp(min(dates)).normalize()
     last = pd.Timestamp(end_date) if end_date else pd.Timestamp(max(dates)).normalize()
-    periods = get_period_table(first, last, stacking, year_start)
+    periods = get_period_table(first, last, stacking, params)
     labels = [lab for lab, _, _ in periods]
     by_period = assign_obs_to_periods(groups, periods)
     bounds = {lab: (start.toordinal(), end.toordinal()) for lab, start, end in periods}
@@ -1019,7 +1022,7 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
                 logger.warning(f'no {mask_name} observations for {label}; band {band} left empty')
             res = get_counts_for_aggregation_period(obs, shape, mask_val, bounds[label], gap_on)
             for p, dst in dsts.items():
-                dst.write(res[p].astype(PRODUCTS[p]['dtype']), band)
+                dst.write(res[p].astype(AGG_MASK_PRODUCTS[p]['dtype']), band)
                 dst.set_band_description(band, label)
 
             ## per-period raster averages
@@ -1087,7 +1090,7 @@ def make_masks(params):
                             post_proc=params['masking']['post_proc'], skip_flag=params['reconstruct']['skip_flag'],
                             stacking=params['masking']['agg_stacking'],
                             outputs=params['masking']['agg_outputs'] or ['count', 'per_masked', 'num_clear'],
-                            year_start=params['calendar']['first_mo'])
+                            params=params)
             logger.info(f'saved aggregated masks to: {list(paths.values())}')
 
         else:

@@ -1,8 +1,8 @@
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import numpy as np
 
-dt_today = datetime.now(tz=UTC).date()
+dt_today = datetime.now(tz=timezone.utc).date()
 
 ## BRDF id is assigned in eostac. with str.split('_'), it parses to:
 BRDF_ID_PARTS ={
