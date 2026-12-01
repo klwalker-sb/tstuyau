@@ -18,6 +18,51 @@ def date_str_to_utc(date_str):
     '''<YYYY-MM-DD> string -> tz-aware (UTC) datetime.'''
     return datetime.strptime(date_str, '%Y-%m-%d').replace(tzinfo=UTC)
 
+def _period_label(start, end):
+    '''Label from the real start/end of a period (before clipping), sortable as text:
+    one month -> '202007'; a Jan-Dec year -> '2019'; anything longer -> '201907-202006'.'''
+    if (start.year, start.month) == (end.year, end.month):
+        return f'{start:%Y%m}'
+    if (start.month, end.month, start.year) == (1, 12, end.year):
+        return f'{start:%Y}'
+    return f'{start:%Y%m}-{end:%Y%m}'
+
+def get_period_table(first_date, last_date, stacking, year_start):
+    '''Returns list of tuples [(label, start, end)] of periods overlapping first_date..last_date.
+    <year_start> is the first month of the mapping year (passed in from params['calendar']['first_mo'])
+    <first_date> and <last_date> are date_time objects for the full span of the period to be mapped
+    <stacking> is the period of division for the mapping period. 
+        None = no division
+        'monthly' = the 12 months of each mapping year, starting at <year_start>
+        'annual' / 'wet' / 'dry' / 'Q1' / 'JanMar' ...: one per mapping year. 
+             all come from get_date_range, so they line up with the other map products.
+    '''
+    if stacking is None:
+        return [('all', first_date, last_date)]
+    first_mo = int(params['calendar']['first_mo'])
+    if stacking == 'monthly':
+        names = [month_abbr[(year_start - 1 + i) % 12 + 1] for i in range(12)]
+    else:
+        names = ['yr' if stacking == 'annual' else stacking]
+    table = []
+    for y in range(first_date.year - 1, last_date.year + 1):       # -1: a mapping year starting last year can reach into first
+        for name in names:
+            s, e = (pd.Timestamp(x).tz_localize(None) for x in get_date_range(y, name, params))
+            if e >= first_date and s <= last_date:
+                table.append((_period_label(s, e), max(s, first_date), min(e, last_date)))
+    return table
+
+def assign_obs_to_periods(groups, periods):
+    '''{label: [((date, sensor), files), ...]} in date order; observations outside every period are dropped.'''
+    by_period = {lab: [] for lab, _, _ in periods}
+    for (date, sensor), gfiles in sorted(groups.items()):
+        d = pd.Timestamp(date)
+        for lab, s, e in periods:
+            if s <= d <= e:
+                by_period[lab].append(((date, sensor), gfiles))
+                break
+    return by_period
+    
 def get_date_range(year,period,params,return_type='ymd',padded=False):
     '''returns start and stop dates for mapping period 
     
@@ -57,7 +102,7 @@ def get_date_range(year,period,params,return_type='ymd',padded=False):
         end_date = datetime(end_yr, end_month, last_day, tzinfo=UTC)
     elif any (q in period for q in ['Q1','Q2','Q3','Q4']):
         quarter = int(period.split('Q')[1][0])
-        qend = quarter * 91
+        qend = quarter * 91 - 1
         qstart = qend - 91
 
         start_date = datetime(year, params['calendar']['first_mo'], 1, tzinfo=UTC) + timedelta(qstart)

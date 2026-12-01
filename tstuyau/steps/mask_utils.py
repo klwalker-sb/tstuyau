@@ -30,10 +30,19 @@ from .lookup import MASKS
 from .project import ProjectPaths
 from .utils import (
     get_cell_list_from_grid_param,
+    get_image_basename,
     get_sensor_family,
     get_sensor_param_for_mask,
     get_sensors,
 )
+
+AGG_MASK_PRODUCTS = {   # output name -> dtype / nodata of the written raster
+    'count':      dict(dtype='int16',   nodata=-9999),   # times masked
+    'per_masked': dict(dtype='uint8',   nodata=255),     # % of valid observations masked
+    'num_clear':  dict(dtype='int16',   nodata=-9999),   # valid, unmasked observations
+    'mean_gap':   dict(dtype='float32', nodata=-9999),   # mean days between clear observations
+    'max_gap':    dict(dtype='int16',   nodata=-9999),   # longest gap in days
+}
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
 
@@ -176,7 +185,7 @@ def extract_sun_angles(processing_info_path, scene_info_path, sensor, metadata_c
     )
     pd.to_pickle(processing_info, processing_info_path)
     return processing_info
-
+    
 def get_mask_kwargs(img_dir, params, mask_args=None, sensor=None):
     """Where a mask lives and what it is called: MASKS[method] (plus its <sensor> sub-dict), overridden by params.
     Used both when making a mask (sensor given) and when applying it (as before). Returns mask_dir, maskname, db_col,
@@ -202,20 +211,9 @@ def get_mask_kwargs(img_dir, params, mask_args=None, sensor=None):
     mask_args['mask_type'] = mask_type
     logger.info(f'mask_args: {mask_args}')
     return mask_args
-
-
-def mask_imgs_in_dir(img_dir, mask_args, out_dir=None, images=None, params=None):
     
-    def get_image_basename(im_path):
-        if 'coreg' in im_path.stem:
-            im_base = im_path.stem.split('_coreg')[0]
-        elif '_.nc' in im_path.name:
-            im_base = im_path.name.split('_.nc')[0]
-        elif '.nc' in im_path.name:
-            im_base = im_path.name.split('.nc')[0]
-        else:
-            im_base = im_path.stem
-        return im_base 
+    
+def mask_imgs_in_dir(img_dir, mask_args, out_dir=None, images=None, params=None):
     
     if not out_dir:
         out_dir = params['masking']['imgout_dir']

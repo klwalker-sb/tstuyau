@@ -240,8 +240,14 @@ masking:
   ## <masking:treat_missing> 'Fail' | 'Skip'  If "Fail', will stop whole process if all images do not have a corresponding mask.
   ##     if 'Skip', will drop the image in question.
   treat_missing: 'fail'
+  ## <masking:post_proc> True if running after processing images through brdf step -- will only include masks for images with valid brdf image
+  post_proc: True
   ## <masking:aggregate> True if task should aggregate existing masks into one summary mask (masking has already been run without) 
   aggregate: False
+  ## <masking:agg_outputs> List of aggregate stats to include. Options are: 'count', 'per_masked', 'num_clear', 'mean_gap', 'max_gap'  
+  agg_outputs: ['count', 'per_masked', 'num_clear']
+  ## <masking:agg_stacking> aggregated product can be divided into annual or monthly products delivered in a stacked geotiff  
+  agg_stacking: False
   
   ## <masking:reclass_LUT> used if method is 'ancillary'. sets dictionary with from:to value as key:value pair. 
   ##     OR csv with <from_vals> column and <to_vals> column

@@ -6,6 +6,7 @@ import pandas as pd
 from ..handler import logger
 from .constants import FILENAME_DATE_INDEX, FILENAME_DATE_INDEX_GEE
 from .project import ProjectPaths
+from .utils import get_img_params_from_brdf_filename
 
 
 def match_brdf_files_to_record(brdf_dir, processing_db, exclude=None, method='stac'):
@@ -116,28 +117,15 @@ def reconstruct_db(gridcell, params):
             # First check for for files in the brdf folder (these are at the most processed stage)
             if len(brdf_files) > 0:
                 for b in brdf_files:
-                    ## get corresponding dl id:
-                    if b.split("_")[1].startswith('L'):
-                        dlid = '{}_{}_{}_{}_{}_{}'.format(b.split("_")[1],
-                                                         'L2SP',
-                                                          b.split("_")[2][4:10],
-                                                          b.split("_")[3],
-                                                          b.split("_")[2][10:12],
-                                                          b.split("_")[2][12:14])
-                    else:
-                        dlid = '{}_{}_{}_{}_{}'.format(b.split("_")[1],
-                                                       b.split("_")[2][4:9],
-                                                       b.split("_")[3],
-                                                       b.split("_")[2][9:10],
-                                                       b.split("_")[2][10:13])
-                    bp = 'True' if b.split('_')[0] == 'L3B' else ('False' if b.split('_')[0] == 'L3A' else np.nan)
-                    processing_dict[dlid] = {'dl':f'{dlid}',
-                                           'beforeDB':True,
-                                           'redownload':False,
-                                           'brdf_id':f"{b.split('_coreg')[0].split('X')[0]}.tif",
-                                           'brdf':'True',
-                                           'brdf_error':np.nan,
-                                           'bandpass':bp}
+                    img_info = get_img_params_from_brdf_filename(b)
+                    dlid = img_info['dl_id']
+                    #processing_dict[dlid] = img_info
+                    processing_dict[dlid]['beforeDB'] = True
+                    processing_dict[dlid]['redownload'] = False
+                    processing_dict[dlid]['brdf_id'] = img_info['brdf_id']
+                    processing_dict[dlid]['brdf'] = True
+                    processing_dict[dlid]['brdf_error'] = np.nan
+                    processing_dict[dlid]['bandpass']= img_info['bandpass']
             ## If no files in brdf folder, reconstruct db from download folders
             else:
                 for f in landsat_files:

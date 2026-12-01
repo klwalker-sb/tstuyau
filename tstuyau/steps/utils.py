@@ -94,6 +94,55 @@ def get_sensor_param_for_mask(params, key, sensor=None):
         val = over.get(key)
     return None if unset(val) else val
 
+def get_img_params_from_brdf_filename(name):
+    parts = name.split('_')
+    sensor, tile = parts[1], parts[2]
+    if sensor.startswith('L'):
+        grid_id, scene_date, lev, col = tile[4:10], parts[3], tile[10:12], tile[12:14]
+        dlid = f'{sensor}_L2SP_{grid_id}_{scene_date}_{lev}_{col}'
+    else:
+        grid_id, col, lev, scene_date = tile[4:9], tile[9:10], tile[10:13], parts[3]
+        dlid = f'{sensor}_{grid_id}_{scene_date}_{col}_{lev}'
+    bp = 'True' if parts[0] == 'L3B' else ('False' if parts[0] == 'L3A' else np.nan)
+    return {'dlid': dlid, 'sensor': sensor, 'grid_id': grid_id, 'scene_date': scene_date,
+            'brdf_id': re.sub(r'(_coreg.*|X*)\.nc$', '.nc', name), 'bandpass': bp}
+
+def parse_image_params_from_filename(name):
+    name = Path(name).name
+    parts = name.split('_')
+    if parts[0].startswith('L3'):
+        ## this is a brdf filename
+        info = get_img_params_from_brdf_filename(name)
+        info['proc_type'] = 'brdf'
+        info['sensor_family'] = get_family_from_name(name)
+        return info
+
+    ## otherwise, filename is assumed to still have download stem
+    fam = get_family_from_name(name)
+    n_id, g, d = (6, 2, 3) if fam == 'landsat' else (5, 1, 2)
+    return {'proc_type': 'dl' if fam else 'other', 'sensor_family': fam, 'sensor': parts[0],
+            'dlid': '_'.join(parts[:n_id]), 'grid_id': parts[g], 'scene_date': parts[d],
+            'brdf_id': np.nan, 'bandpass': np.nan}
+
+def get_image_basename(im_path, brdf_to_dl=False):
+    '''
+    if <brdf_to_dl>, returns original download name (whether <im_path> has brdf naming or dl naming)
+    otherwise, returns the original name for the state of im_path (e.g. if brdf file, returns original brdf name without coreg)
+    '''   
+    if brdf_to_dl and brdf_to_dl not in ('False',''):
+        img_info = parse_image_params_from_filename(im_path.stem)
+        im_base = img_info['dlid']   
+    else:
+        if 'coreg' in im_path.stem:
+            im_base = im_path.stem.split('_coreg')[0]
+        elif '_.nc' in im_path.name:
+            im_base = im_path.name.split('_.nc')[0]
+        elif '.nc' in im_path.name:
+            im_base = im_path.name.split('.nc')[0]
+        else:
+            im_base = im_path.stem
+    return im_base 
+    
 def get_full_numpix(params):
     '''{family: pixels in a full scene clipped to the buffered cell}, from params['grid_size'], 
     params['buffer'] and params['res'] (all m).'''

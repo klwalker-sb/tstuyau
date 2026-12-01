@@ -1,6 +1,10 @@
 import concurrent.futures
 import inspect
 import math
+import re
+from calendar import month_abbr
+from collections import OrderedDict
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,7 +28,9 @@ from .constants import FILENAME_DATE_INDEX, FILENAME_DATE_INDEX_GEE
 from .gee_ingest import IngestFromGoogle
 from .io import extract_ref_profile
 from .lookup import MASKS, SENSORS
+from .date_utils import get_date_range, get_period_table, assign_obs_to_periods
 from .mask_utils import (
+    AGG_MASK_PRODUCTS,
     buffer_mask,
     compute_cast_shadow,
     compute_self_shadow,
@@ -43,9 +49,10 @@ from .utils import (
     get_sensor_family,
     get_sensor_family_from_filename,
     get_sensor_param_for_mask,
+    get_sensor_prefixes,
     get_sensors,
     get_sorted_brdf_images,
-    get_sorted_images,
+    parse_image_params_from_filename
 )
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
@@ -859,90 +866,196 @@ def mask_shade(params, input_dir, processing_db, open_kwargs):
  
     logger.info(f'Shade masks: {n_ok} created, {n_skip} skipped -> {out_dir}')
 
+def _read_group(files, shape, mask_val):
+    '''Pixel-wise combine of same-date, same-sensor masks: masked if ANY says masked, valid if ANY has data.'''
+    g_masked, g_valid = np.zeros(shape, bool), np.zeros(shape, bool)
+    for f in files:
+        with rio.open(f) as src:
+            if (src.height, src.width) != shape:
+                raise ValueError(f'{Path(f).name} is {(src.height, src.width)}, expected {shape}')
+            m, v = _masked_and_valid(src.read(1), mask_val, 255 if src.nodata is None else src.nodata)
+        g_masked |= m
+        g_valid |= v
+    return g_masked, g_valid
     
-def make_aggregate_mask(ppaths, mask_method, mask_dir=None,
-                       start_date=None, end_date=None,image_type=None):
+def get_counts_for_aggregation_period(obs, shape, mask_val, bounds, gap_on='clear'):
+    '''obs: date-ordered [((date, sensor), [files]), ...] for one period; bounds: (start_day, end_day) ordinals.
+    Gaps are measured over [period start, observations..., period end], so a pixel with no usable observation
+    gets one gap spanning the whole period. Same-date observations from several sensors count once for gaps.'''
+    start_day, end_day = bounds
+    nummasked, numobs = np.zeros(shape, 'int16'), np.zeros(shape, 'int16')
+    last = np.full(shape, start_day, 'int32')             # pseudo-observation at the period start
+    sumgap, maxgap = np.zeros(shape, 'int32'), np.zeros(shape, 'int32')
+    ngap = np.zeros(shape, 'int16')
+
+    for (date, _), files in obs:
+        g_masked, g_valid = _read_group(files, shape, mask_val)
+        nummasked += g_masked
+        numobs += g_valid
+
+        seen = (g_valid & ~g_masked) if gap_on == 'clear' else g_valid
+        day = datetime.strptime(date, '%Y%m%d').toordinal()
+        new = seen & (day > last)
+        gap = np.where(new, day - last, 0)
+        sumgap += gap
+        ngap += new
+        maxgap = np.maximum(maxgap, gap)
+        last[seen] = day
+
+    gap = np.maximum(end_day - last, 0)                    # pseudo-observation at the period end
+    new = gap > 0
+    sumgap += gap
+    ngap += new
+    maxgap = np.maximum(maxgap, gap)
+
+    return {
+        'count': nummasked,
+        'num_clear': numobs - nummasked,
+        'per_masked': np.where(numobs > 0, np.rint(100 * nummasked / np.maximum(numobs, 1)), 255),
+        'mean_gap': np.where(ngap > 0, sumgap / np.maximum(ngap, 1), -9999),
+        'max_gap': np.where(ngap > 0, maxgap, -9999),
+    }
+    
+def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end_date=None, image_type=None,
+                        post_proc=False, skip_flag=None, stacking=None,
+                        outputs=['count', 'per_masked', 'num_clear'], gap_on='clear', year_start=1):
     '''
-    Aggregates individual masks into three single-band summary products:
-      <maskname>_count.tif       number of times each pixel was masked
-      <maskname>_per_masked.tif  percent of valid observations that were masked, * 100
-      <maskname>_num_clear.tif   number of valid, unmasked observations
-    Returns (count_path, per_masked_path, num_clear_path).
+    Aggregates individual masks into summary rasters.
+    Writes geotif files for the products in the <outputs> list (options are in mask_utils.AGG_MASK_PRODUCTS) 
+    Can filter masks by date and <image_type> to use only certain images 
+    If <stacking>=None writes one single-band file per product, aggregated over the full <start_date> to <end_date>. 
+       else writes out one multiband file per product with one band per aggregation period indicated by <stacking>
+       ('monthly' | 'annual' | any get_date_range period('wet', 'dry', 'Q1', 'JanMar'...) 
+    Same-date, same-sensor masks are combined pixel-wise (masked if any is masked, valid if any is valid).
+    <post_proc> is set to True if images have already been processed and masks should only be included for images with valid brdf files
+        in this case, <skip_flag> can be set to indicate any brdf files not used in processing (to exclude from mask-counting)
+    <gap_on>: 'clear' (gaps between clear observations) or 'valid' (between any observations).
+        The period start and end count as pseudo-observations so cloudy periods show up as long gaps.
+    Returns dictionary of product paths, with path to geotiff for each product in <output> 
+        and one 'summary' path to a CSV of per-period raster averages}. If no masks are found, returns {}.
     '''
+    stacking = None if stacking in (None, '', 'None', 'False', False) else str(stacking)
+    outputs = [outputs] if isinstance(outputs, str) else list(outputs)
+    if bad := [o for o in outputs if o not in AGG_MASK_PRODUCTS]:
+        raise ValueError(f'unknown outputs {bad}; choose from {list(AGG_MASK_PRODUCTS)}')
+
     mask_args = MASKS[mask_method]
     mask_name = mask_args['maskname']
-    mask_val = mask_args['mask_val'] 
+    mask_val = mask_args['mask_val']
     mask_val = list(mask_val) if isinstance(mask_val, (list, tuple)) else [mask_val]
     in_dir = ppaths.ms.parent / (mask_dir or mask_args['mask_dir'])
-    out_dir = in_dir.parent/'comp'
+    out_dir = in_dir.parent / 'comp'
     out_dir.mkdir(exist_ok=True, parents=True)
-    
-    sort_kwargs = {'date_start': 0, 'date_end': 8, 'date_pos': FILENAME_DATE_INDEX, 'prepend_str': ''}
-    image_dict = get_sorted_images(in_dir, f'*{mask_name}.tif', sort_kwargs, names=None)
-    
+
+    ## list masks; parse sensor and date from the names (brdf-named or download-id-named)
+    info = {}
+    for f in sorted(in_dir.glob(f'*{mask_name}.tif')):
+        try:
+            p = parse_image_params_from_filename(f.name)
+            info[str(f)] = (p, datetime.strptime(p['scene_date'][:8], '%Y%m%d'))
+        except (ValueError, IndexError, TypeError):
+            logger.warning(f'could not parse sensor/date from mask name {f.name}; skipping')
+    image_dict = OrderedDict(sorted(((k, v[1]) for k, v in info.items()), key=lambda kv: kv[1]))
+
     if start_date:
         image_dict = filter_images_by_date(image_dict, start_date, end_date)
     if image_type:
-        image_dict = filter_images_by_sensor(image_dict, image_type)
+        prefixes = get_sensor_prefixes(image_type)
+        image_dict = OrderedDict((k, v) for k, v in image_dict.items()
+                                 if info[k][0]['sensor'].startswith(prefixes))
+
+    if post_proc:
+        ## images have been processed already -- keep only masks whose brdf image exists and is not flagged with skip_flag
+        brdf_kwargs = {'date_start': 0, 'date_end': 8, 'date_pos': FILENAME_DATE_INDEX, 'prepend_str': ''}
+        brdf_ok = get_sorted_brdf_images(ppaths.ms, image_type or 'All', skip_flag, brdf_kwargs)
+        ok_ids = {parse_image_params_from_filename(k)['dlid'] for k in brdf_ok}
+        n_before = len(image_dict)
+        image_dict = OrderedDict((k, v) for k, v in image_dict.items() if info[k][0]['dlid'] in ok_ids)
+        logger.info(f'brdf filter: keeping {len(image_dict)} of {n_before} {mask_name} masks')
+
     if not image_dict:
         logger.warning(f'No {mask_name} masks found in {in_dir} for the requested dates/sensors.')
-        return None, None, None
+        return {}
 
-    #if ddd:
-    #    #sort images in list to remove those with skip_flag in file name...
-        
-    files = list(image_dict.keys())
+    ## group masks by (date, sensor): same-sensor, same-date masks are considered one observation
+    groups = {}
+    for k, dt in image_dict.items():
+        groups.setdefault((dt.strftime('%Y%m%d'), info[k][0]['sensor']), []).append(k)
+    n_dup = sum(len(g) > 1 for g in groups.values())
+    logger.info(f'{len(image_dict)} {mask_name} masks -> {len(groups)} observations '
+                f'({n_dup} date/sensor groups had duplicates, combined pixel-wise)')
+
+    ## periods
     dates = list(image_dict.values())
-    
-    with rio.open(files[0]) as src:
+    first = pd.Timestamp(start_date) if start_date else pd.Timestamp(min(dates)).normalize()
+    last = pd.Timestamp(end_date) if end_date else pd.Timestamp(max(dates)).normalize()
+    periods = get_period_table(first, last, stacking, year_start)
+    labels = [lab for lab, _, _ in periods]
+    by_period = assign_obs_to_periods(groups, periods)
+    bounds = {lab: (start.toordinal(), end.toordinal()) for lab, start, end in periods}
+
+    with rio.open(next(iter(image_dict))) as src:
         profile = src.profile.copy()
-                 
-    with gw.open(files, time_names=dates, stack_dim='time') as masksrc:
-        masksrc = masksrc.isel(band=0)                  # masks are single band -> (time, y, x)
+        shape = (src.height, src.width)
 
-        valid = masksrc.notnull() & (masksrc != 255)                       # nodata/NaN = no observation
-        if mask_val:
-            is_masked = masksrc.isin(mask_val)
-        else:
-            is_masked = masksrc > 0                     # empty mask_val (CRF): any nonzero = masked
-
-        nummasked = is_masked.sum(dim='time')
-        numobs = valid.sum(dim='time')
-        nummasked, numobs = dask.compute(nummasked.values, numobs.values)   # one pass over the data
-                 
-    numclear = numobs - nummasked
-    permasked = np.where(numobs > 0, 100 * (nummasked / np.maximum(numobs, 1)), 255)
-    
-    prefix = f'{mask_name}_{image_type}' if image_type else f'{mask_name}'
+    ## output names
+    tag = '-'.join(image_type) if isinstance(image_type, (list, tuple)) else image_type
+    prefix = f'{mask_name}_{tag}' if tag else mask_name
     if start_date:
-        start_text = f"{start_date.split('-')[0]}{start_date.split('-')[1]}"
-        end_text = f"{end_date.split('-')[0]}{end_date.split('-')[1]}"
-        prefix = f'{prefix}_{start_text}-{end_text}'
-    agg_count_out = out_dir / f'{prefix}_count.tif'
-    agg_per_out = out_dir / f'{prefix}_per_masked.tif'
-    agg_clear_out = out_dir / f'{prefix}_num_clear.tif'
-    
-    profile.update(count=1, compress='lzw')
-    with rio.open(agg_per_out, 'w', **profile) as dst:
-        dst.write(permasked, 1)
-    profile.update(dtype='int16', nodata=-9999)
-    with rio.open(agg_count_out, 'w', **profile) as dst:
-        dst.write(nummasked, 1)
-    with rio.open(agg_clear_out, 'w', **profile) as dst:
-        dst.write(numclear, 1)
-    
-    return agg_count_out, agg_per_out, agg_clear_out
+        s_parts, e_parts = start_date.split('-'), end_date.split('-')
+        prefix = f'{prefix}_{s_parts[0]}{s_parts[1]}-{e_parts[0]}{e_parts[1]}'
+    if stacking:
+        prefix = f'{prefix}_{stacking}'
+    paths = {p: out_dir / f'{prefix}_{p}.tif' for p in outputs}
+
+    rows = []
+    with ExitStack() as es:
+        dsts = {p: es.enter_context(rio.open(path, 'w', **{**profile, 'count': len(labels), 'compress': 'lzw',
+                                                           **AGG_MASK_PRODUCTS[p]}))
+                for p, path in paths.items()}
+        for band, label in enumerate(labels, start=1):
+            obs = by_period[label]
+            if not obs:
+                logger.warning(f'no {mask_name} observations for {label}; band {band} left empty')
+            res = get_counts_for_aggregation_period(obs, shape, mask_val, bounds[label], gap_on)
+            for p, dst in dsts.items():
+                dst.write(res[p].astype(PRODUCTS[p]['dtype']), band)
+                dst.set_band_description(band, label)
+
+            ## per-period raster averages
+            has_obs = res['per_masked'] != 255                 # pixels with at least one valid observation
+            row = {'period': label, 'n_observations': len(obs), 'valid_px': int(has_obs.sum())}
+            for p in outputs:
+                arr = res[p]
+                ok = (arr != AGG_MASK_PRODUCTS[p]['nodata']) if p.endswith('gap') else (has_obs & (arr != AGG_MASK_PRODUCTS[p]['nodata']))
+                row[f'{p}_avg'] = float(arr[ok].mean()) if ok.any() else np.nan
+            rows.append(row)
+
+    summary_path = out_dir / f'{prefix}_summary.csv'
+    pd.DataFrame(rows).round(3).to_csv(summary_path, index=False)
+    paths['summary'] = summary_path
+    return paths
                         
 def make_masks(params):
     """
     Creates masks for clouds (and cloud shadows) or shaded terrain
 
-    if params.masking.method is 'cloud_shadowcast', uses native masks without shadows and casts shadows separately.
-    if <params.masking.method> is 'CRF", uses Conditional Random Field method above to mask clouds and cloud shadows. 
-    if <params.masking.method> is 's2cloudless", uses s2cloudless masks from GEE to mask clouds and cloud shadows.
-    if <params.masking.method> is 'terrain_shade' Computes a combined cast-shadow + self-shadow mask based on a DEM file and the 
+    if <params:masking:method> is 'cloud_shadowcast', uses native masks without shadows and casts shadows separately.
+    if <params:masking:method> is 'CRF", uses Conditional Random Field method above to mask clouds and cloud shadows. 
+    if <params:masking:method> is 's2cloudless", uses s2cloudless masks from GEE to mask clouds and cloud shadows.
+    if <params:masking:method> is 'terrain_shade' Computes a combined cast-shadow + self-shadow mask based on a DEM file and the 
             per-scene sun zenith/azimuth already stored in processing.info (from processes in eostac)
     otherwise, uses native masks (does nothing here) and adds 'native masks only' to 'masking' field in Processing info.
+
+    if <params:masking:aggregate> is turned on, will produce an aggregate product of existing masks (i.e. on second run of mask_masks()).
+        aggregated products are specified with <params:masking:agg_outputs> and defined in mask_utils.AGG_MASK_PRODUCTS
+        aggregated products can be from single period between <params:reconstruct:start> and <params:reconstruct:end> 
+             or divided into annual or monthly intervals and delivered as multilayer geotiff if <params:masking:agg_stacking> is set
+             a summary table is also created with the average value for the grid cell for each period.
+
+    Masks can be made prior to image processing (for preliminary exploration) or after (for error examination / validation). 
+        If run after image processing, <params:masking:post_proc> should be turned on to only use masks for images used in the analysis 
+        (those with a valid brdf image in the brdf directory and no exception flag (skip_flag) placed on the filename).
     """   
     mask_method = params['masking']['method']
     
@@ -969,9 +1082,13 @@ def make_masks(params):
         
         if (params['masking']['aggregate']) and (params['masking']['aggregate'] not in ['False','']):
             ## aggregates existing masks -- assumes this process was already run to create the individual masks.
-            aggmask, _, _ = make_aggregate_mask(ppaths, mask_method,mask_dir=None,image_type=params['masking']['sat_sensors'],
-                    start_date=params['reconstruct']['start'], end_date=params['reconstruct']['end'])
-            logger.info(f'saved aggregated mask to: {aggmask}')
+            paths = make_aggregate_mask(ppaths, mask_method, mask_dir=None, image_type=params['masking']['sat_sensors'],
+                            start_date=params['reconstruct']['start'], end_date=params['reconstruct']['end'],
+                            post_proc=params['masking']['post_proc'], skip_flag=params['reconstruct']['skip_flag'],
+                            stacking=params['masking']['agg_stacking'],
+                            outputs=params['masking']['agg_outputs'] or ['count', 'per_masked', 'num_clear'],
+                            year_start=params['calendar']['first_mo'])
+            logger.info(f'saved aggregated masks to: {list(paths.values())}')
 
         else:
             sensors = get_sensors(params['masking']['sat_sensors'])

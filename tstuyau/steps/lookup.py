@@ -4,6 +4,16 @@ import numpy as np
 
 dt_today = datetime.now(tz=UTC).date()
 
+## BRDF id is assigned in eostac. with str.split('_'), it parses to:
+BRDF_ID_PARTS ={
+    0: 'bandpass_level',
+    1: 'sensor',
+    2: 'grid_id',
+    3: 'scene_date',
+    4: 'brdf_date',
+    5: 'collection'
+}
+    
 SENSORS = {
     # --- concrete products ---
     'S2': {'unq': 'S2', 'matchstr': ['S2', 'S2A', 'S2B', 'S2C'], 'sensor': 'sentinel-2', 'name': 'Sentinel-2',
