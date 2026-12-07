@@ -1,0 +1,10 @@
+IMAGE ACQUISITION AND PREP
+1. download (with masks)
+2. run dl log check
+3. make cloud masks
+4. run aggregate masks and check for gaps
+5. make thumbnais and check bad images
+7. apply masks to images
+6. run brdf & coreg
+7. run aggregate masks (with post_proc flag) for final obs maps
+8. run time series

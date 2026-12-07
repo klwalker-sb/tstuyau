@@ -108,6 +108,8 @@ clean:
   treat_brdf: 'flag_X'
   ## <clean:remove_items> sets file sets to remove. Currently can include any of: 'downloads','nocoreg','gee','brdf'
   remove_items: ['downloads','nocoreg']
+  ## <clean:db_only> True if only deleting records from db and not actual files (i.e. if actual files have been deleted but need to reprocess)
+  db_only: False
 
 plot:
   start_yr: '1999'
@@ -248,7 +250,10 @@ masking:
   agg_outputs: ['count', 'per_masked', 'num_clear']
   ## <masking:agg_stacking> aggregated product can be divided into annual or monthly products delivered in a stacked geotiff  
   agg_stacking: False
-  
+  ## <masking:write_ras> whether rasters are written out for aggregated products (otherwise will just write summary table)
+  write_ras: False
+  ## <masking:gap_on> 'clear' | 'valid':  Wheather gaps are counted between clear or valid observations if gap products are selected.
+  gap_on: 'clear'
   ## <masking:reclass_LUT> used if method is 'ancillary'. sets dictionary with from:to value as key:value pair. 
   ##     OR csv with <from_vals> column and <to_vals> column
   ancillary_ras:

@@ -1,5 +1,6 @@
 import csv
 import random
+import re
 import string
 from collections import OrderedDict
 from datetime import datetime
@@ -114,11 +115,11 @@ def parse_image_params_from_filename(name):
         ## this is a brdf filename
         info = get_img_params_from_brdf_filename(name)
         info['proc_type'] = 'brdf'
-        info['sensor_family'] = get_family_from_name(name)
+        info['sensor_family'] = get_sensor_family_from_filename(name)
         return info
 
     ## otherwise, filename is assumed to still have download stem
-    fam = get_family_from_name(name)
+    fam = get_sensor_family_from_filename(name)
     n_id, g, d = (6, 2, 3) if fam == 'landsat' else (5, 1, 2)
     return {'proc_type': 'dl' if fam else 'other', 'sensor_family': fam, 'sensor': parts[0],
             'dlid': '_'.join(parts[:n_id]), 'grid_id': parts[g], 'scene_date': parts[d],
@@ -142,7 +143,34 @@ def get_image_basename(im_path, brdf_to_dl=False):
         else:
             im_base = im_path.stem
     return im_base 
+
+def select_names(names, sensors, date_range, brdf_date_pos=None):
+    '''
+    Names (file names, or ids from processing.info) that belong to <sensors> and were acquired within <date_range> (YYYYMMDD ints).
+    Names/ids (download or STAC brdf) are parsed with parse_image_params_from_filename.
+    For other brdf naming (e.g. GEE), give <brdf_date_pos> (index of the date in the split name).
+    '''
+    prefixes = get_sensor_prefixes(sensors)
+    selected = []
+    for name in names:
+        try:
+            if brdf_date_pos is None:    ## download or STAC brdf names (the sensor is in a different token for each)
+                info = parse_image_params_from_filename(name)
+                code, date = info['sensor'], info['scene_date']
+            else:
+                code, date = get_sensor_code_from_filename(name), name.split('_')[brdf_date_pos]
+            if code.startswith(prefixes) and date_range[0] <= int(date[:8]) <= date_range[1]:
+                selected.append(name)
+        except (IndexError, ValueError):
+            logger.warning(f'could not read sensor/date from {name}; skipping')
+    return selected
     
+def select_files(folder, pattern, *args, **kwargs):
+    '''Files in <folder> matching glob <pattern> that pass select_names (same remaining arguments).'''
+    files = sorted(Path(folder).glob(pattern))
+    keep = set(select_names([f.name for f in files], *args, **kwargs))
+    return [f for f in files if f.name in keep]
+
 def get_full_numpix(params):
     '''{family: pixels in a full scene clipped to the buffered cell}, from params['grid_size'], 
     params['buffer'] and params['res'] (all m).'''

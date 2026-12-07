@@ -19,6 +19,7 @@ pd.options.mode.chained_assignment = None
 
 
 def read_db(db_path,db_version):
+    '''this is for reading scene.info as well as processing.info'''
     pyver = float((sys.version)[:3])
     if pyver < 3.8:
         logger.info(f"python version is {pyver}")

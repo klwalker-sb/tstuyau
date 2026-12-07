@@ -170,7 +170,7 @@ def get_scene_candidates(ppaths, params, cell=None, min_valid_pct=90, min_filesi
     if not cands:
         return cands
 
-    processing_db = get_processing_db(ppaths, cell)
+    processing_db = get_processing_db(ppaths=ppaths, cell=cell, make_missing=False)
     numpix_col = None
     if processing_db is not None:
         if 'numpix' not in processing_db.columns:

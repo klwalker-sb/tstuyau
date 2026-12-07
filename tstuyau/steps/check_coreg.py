@@ -65,7 +65,7 @@ def coregister(params):
         ppaths = ProjectPaths(params, grid=cell)
 
         ## procssing_db is the full processing database tracking info about each image processed and steps taken
-        processing_db = get_processing_db(ppaths, cell=cell, make_missing=True)
+        processing_db = get_processing_db(ppaths=ppaths, cell=cell, make_missing=True)
         if 'coreg' not in processing_db:
             processing_db['coreg'] = np.nan
             processing_db['shift_x'] = np.nan

@@ -917,7 +917,7 @@ def get_counts_for_aggregation_period(obs, shape, mask_val, bounds, gap_on='clea
     }
     
 def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end_date=None, image_type=None,
-            post_proc=False, skip_flag=None, stacking=None, outputs=None, gap_on='clear', params=None):
+            post_proc=False, skip_flag=None, stacking=None, outputs=None, write_ras=False, gap_on=None, params=None):
     '''
     Aggregates individual masks into summary rasters.
     Writes geotif files for the products in the <outputs> list (options are in mask_utils.AGG_MASK_PRODUCTS) 
@@ -935,6 +935,8 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
     '''
     if outputs is None:
         outputs = ['count', 'per_masked', 'num_clear']
+    if gap_on is None:
+        gap_on = 'clear'
     stacking = None if stacking in (None, '', 'None', 'False', False) else str(stacking)
     if stacking is not None and params is None:
         raise ValueError('params is needed for stacking (need calendar settings)')
@@ -966,6 +968,7 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
         prefixes = get_sensor_prefixes(image_type)
         image_dict = OrderedDict((k, v) for k, v in image_dict.items()
                                  if info[k][0]['sensor'].startswith(prefixes))
+    logger.debug(f'image_dict orig: {image_dict}')
 
     if post_proc:
         ## images have been processed already -- keep only masks whose brdf image exists and is not flagged with skip_flag
@@ -976,6 +979,8 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
         image_dict = OrderedDict((k, v) for k, v in image_dict.items() if info[k][0]['dlid'] in ok_ids)
         logger.info(f'brdf filter: keeping {len(image_dict)} of {n_before} {mask_name} masks')
 
+        logger.debug(f'post_proc image_dict: {image_dict}')
+    
     if not image_dict:
         logger.warning(f'No {mask_name} masks found in {in_dir} for the requested dates/sensors.')
         return {}
@@ -1002,29 +1007,33 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
         shape = (src.height, src.width)
 
     ## output names
+    phase = 'postproc' if post_proc else 'preproc'
     tag = '-'.join(image_type) if isinstance(image_type, (list, tuple)) else image_type
-    prefix = f'{mask_name}_{tag}' if tag else mask_name
+    prefix = f'{mask_name}_{phase}_{tag}' if tag else f'{mask_name}_{pahse}_ALL'
     if start_date:
         s_parts, e_parts = start_date.split('-'), end_date.split('-')
         prefix = f'{prefix}_{s_parts[0]}{s_parts[1]}-{e_parts[0]}{e_parts[1]}'
     if stacking:
         prefix = f'{prefix}_{stacking}'
-    paths = {p: out_dir / f'{prefix}_{p}.tif' for p in outputs}
+    
 
     rows = []
     with ExitStack() as es:
-        dsts = {p: es.enter_context(rio.open(path, 'w', **{**profile, 'count': len(labels), 'compress': 'lzw',
-                                                           **AGG_MASK_PRODUCTS[p]}))
-                for p, path in paths.items()}
         for band, label in enumerate(labels, start=1):
             obs = by_period[label]
             if not obs:
                 logger.warning(f'no {mask_name} observations for {label}; band {band} left empty')
             res = get_counts_for_aggregation_period(obs, shape, mask_val, bounds[label], gap_on)
-            for p, dst in dsts.items():
-                dst.write(res[p].astype(AGG_MASK_PRODUCTS[p]['dtype']), band)
-                dst.set_band_description(band, label)
-
+            if write_ras and write_ras not in('False',''):
+                for p, dst in dsts.items():
+                    paths = {p: out_dir / f'{prefix}_{p}.tif' for p in outputs}
+                    dsts = {p: es.enter_context(rio.open(path, 'w', **{**profile, 'count': len(labels), 'compress': 'lzw',
+                                                           **AGG_MASK_PRODUCTS[p]}))
+                for p, path in paths.items()}
+                    dst.write(res[p].astype(AGG_MASK_PRODUCTS[p]['dtype']), band)
+                    dst.set_band_description(band, label)
+            else:
+                paths = {}
             ## per-period raster averages
             has_obs = res['per_masked'] != 255                 # pixels with at least one valid observation
             row = {'period': label, 'n_observations': len(obs), 'valid_px': int(has_obs.sum())}
@@ -1037,6 +1046,7 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
     summary_path = out_dir / f'{prefix}_summary.csv'
     pd.DataFrame(rows).round(3).to_csv(summary_path, index=False)
     paths['summary'] = summary_path
+    logger.info('All done aggregating the masks for this cell.')
     return paths
                         
 def make_masks(params):
@@ -1081,16 +1091,21 @@ def make_masks(params):
                 
     cells = get_cell_list_from_grid_param(params['grids'])
     for grid in cells:
+        
         ppaths = ProjectPaths(params, grid=int(grid))
         
         if (params['masking']['aggregate']) and (params['masking']['aggregate'] not in ['False','']):
+            logger.info(f' making aggregated masks for cell {grid}...')
+            write_ras=params['masking']['write_ras']
+            if not write_ras or write_ras in('False',''):
+                logger.info('just writing summary tables. Set masking:write_ras to True to write rasters.')
             ## aggregates existing masks -- assumes this process was already run to create the individual masks.
             paths = make_aggregate_mask(ppaths, mask_method, mask_dir=None, image_type=params['masking']['sat_sensors'],
                             start_date=params['reconstruct']['start'], end_date=params['reconstruct']['end'],
                             post_proc=params['masking']['post_proc'], skip_flag=params['reconstruct']['skip_flag'],
                             stacking=params['masking']['agg_stacking'],
                             outputs=params['masking']['agg_outputs'] or ['count', 'per_masked', 'num_clear'],
-                            params=params)
+                            write_ras=write_ras, gap_on=params['masking']['gap_on'], params=params)
             logger.info(f'saved aggregated masks to: {list(paths.values())}')
 
         else:
@@ -1182,3 +1197,5 @@ def make_masks(params):
             processing_db['masking'] = processing_db['masking'].fillna('native masks only')
             pd.to_pickle(processing_db, ppaths.ms.parent / 'processing.info')
             db.update(grid, 'mask')
+            
+    logger.info ('ALL DONE!')
