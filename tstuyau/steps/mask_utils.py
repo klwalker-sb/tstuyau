@@ -209,7 +209,7 @@ def get_mask_kwargs(img_dir, params, mask_args=None, sensor=None):
         logger.warning(f'need to enter mask vals in params:masking:mask_val or MASKS dict for {mask_type}')
         mask_args['mask_start'] = mask_args['mask_stop'] = None
     mask_args['mask_type'] = mask_type
-    logger.info(f'mask_args: {mask_args}')
+    logger.debug(f'mask_args: {mask_args}')
     return mask_args
     
 def get_masked_and_valid(arr, mask_val, nodata=255):

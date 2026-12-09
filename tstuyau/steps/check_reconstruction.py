@@ -237,7 +237,8 @@ def reconstruct(params, cells=None, files=None, out_dir=None):
 
     for grid in cells:
         ppaths = ProjectPaths(params, grid=grid)
-        db = TuyauDataBase(str(ppaths.ms.parent / f'{int(grid):06d}_tuyau.db'))
+        db_path = str(ppaths.ms.parent / f'{int(grid):06d}_tuyau.db')
+        db = TuyauDataBase(db_path)
 
         #if params['reconstruct']['use_masks']:
             # Check if the step is complete
@@ -246,9 +247,13 @@ def reconstruct(params, cells=None, files=None, out_dir=None):
             #    continue
 
         # Check if other pre-processing steps are complete
-        if not db.is_complete(grid, 'preprocess'):
-            logger.warning('  The pre-processing step is incomplete.')
-            continue
+        try:
+            if not db.is_complete(grid, 'preprocess'):
+                logger.warning('  The pre-processing step is incomplete.')
+                continue
+        except Exception as e:
+            logger.warning(f' cannot open the processing db {db_path} to check preprocessing status of cell'
+                           f' because ERROR: {e}')
 
         if not ppaths.proc.is_dir():
             logger.warning(f'  The input directory for grid {grid} does not exist.')
@@ -520,7 +525,10 @@ def reconstruct(params, cells=None, files=None, out_dir=None):
  
                 if 'raw' not in si:
                     _update_progress(ts_dir, grid, params, 1e9)
-                    db.update(grid, 'reconstruct')
+                    try:
+                        db.update(grid, 'reconstruct')
+                    except Exception as e:
+                        logger.warning('could not open processing database to update step status')
  
                 logger.info(f'Grid cell {grid} is complete.')
 

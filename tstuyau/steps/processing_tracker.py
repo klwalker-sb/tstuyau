@@ -76,48 +76,44 @@ def get_img_list_from_db(in_dir, grid_cell, img_type, yrs=None, data_source='sta
     return None
     
 def match_brdf_files_to_record(brdf_dir, processing_db, exclude=None, method='stac'):
-    """Maps each BRDF file to its processing.info scene id, via 'brdf_id' column -- 
-        This column matches the beginning of the actual filename, 
+    """
+    Maps each BRDF file to its processing.info scene id.
+    For 'stac' brdf names, the scene id is built from the file name itself (sensor, tile, date), so the match does not depend on
+        the processing date or on text added to the name (e.g. '_coreg', '_cloudyX'), which change when files are reprocessed or flagged.
+    Otherwise (or if that id is not in the database), the 'brdf_id' column is used: it matches the beginning of the actual filename,
         but the filename can have extra text appended before the suffix (e.g '_coreg').
-    Suffix is usually .nc (based on default method 'stac', but can be .tif (e.g. with method ='GEE')
+    Suffix is usually .nc (based on default method 'stac'), but can be .tif (e.g. with method ='GEE')
     Option to skip files with text that matches <exclude> (usually 'X') just before the suffix
     """
     file_to_scene = {}
     unmatched = []
-
-    if method == 'stac':
-        date_pos=FILENAME_DATE_INDEX
-        suffix='.nc'
-    else:
-        date_pos=FILENAME_DATE_INDEX_GEE
-        suffix='.tif'
-        
+    suffix = '.nc' if method == 'stac' else '.tif'
     match_str = f'*{suffix}' if exclude is None else f'*[!{exclude}]{suffix}'
     candidates = list(Path(brdf_dir).glob(match_str))
     logger.info(f'there are {len(candidates)} images to process that match the criteria')
+ 
     for f in candidates:
-        if 'coreg' in str(f):
-            fbase = f.stem.split('_coreg')[0]
-        elif f'_{suffix}' in str(f):
-            fbase = f.name.split(f'_{suffix}')[0]
-        else:
-            fbase = f.stem
-        rec_match = processing_db.index[processing_db['brdf_id'].str.startswith(fbase, na = False)].tolist()
-        
-        if len(rec_match)==0:
+        scene = None
+        if method == 'stac':
+            try:
+                scene = get_img_params_from_brdf_filename(f.name)['dlid']
+            except (IndexError, ValueError):
+                pass
+        if scene not in processing_db.index:
+            fbase = f.stem.split('_coreg')[0] if 'coreg' in f.name else f.name.split(f'_{suffix}')[0] if f'_{suffix}' in f.name else f.stem
+            rec_match = processing_db.index[processing_db['brdf_id'].str.startswith(fbase, na=False)].tolist()
+            scene = rec_match[0] if rec_match else None
+        if scene is None:
             unmatched.append(f.name)
-            continue
-        file_to_scene[f] = rec_match[0]
-
+        else:
+            file_to_scene[f] = scene
+ 
     if unmatched:
-        preview = unmatched[:5]
-        logger.warning(
-            f"{len(unmatched)} brdf files had no matching brdf_id: "
-            f"{preview}{'...' if len(unmatched) > 5 else ''}"
-        )
-
-    return file_to_scene
+        logger.warning(f"{len(unmatched)} brdf files had no matching scene: {unmatched[:5]}{'...' if len(unmatched) > 5 else ''}")
     
+    return file_to_scene
+
+
 def match_dl_files_to_record(dl_dir, processing_db):
     
     file_to_scene = {}
@@ -308,6 +304,28 @@ def reconstruct_db(ppaths=None, gridcell=None, params=None):
         
         return processing_info_path
 
+def sync_brdf_ids(brdf_dir, processing_db, dry_run=True):
+    """
+    Resets 'brdf_id' in processing_db to the name of the brdf file on disk (up to the processing date and collection, e.g.
+    L3B_S2A_brdf35HNE0L2A_20220824_20261118_C01.nc) wherever the two disagree, e.g. when files were reprocessed but the database was not saved.
+    Returns {scene id: (old brdf_id, new brdf_id)}. The database is only changed if dry_run is False (and is not saved here).
+    """
+    changes = {}
+    for f, scene in match_brdf_files_to_record(brdf_dir, processing_db).items():
+        new_id = '_'.join(f.stem.split('_')[:6]) + '.nc'
+        old_id = processing_db.at[scene, 'brdf_id']
+        if isinstance(old_id, str) and old_id.startswith(new_id[:-3]):
+            continue
+        if scene in changes:
+            logger.warning(f'more than one brdf file for {scene}: {changes[scene][1]} and {new_id}; keeping the first')
+            continue
+        changes[scene] = (old_id, new_id)
+    if not dry_run:
+        for scene, (_, new_id) in changes.items():
+            processing_db.at[scene, 'brdf_id'] = new_id
+    logger.info(f"{len(changes)} brdf_ids {'differ from' if dry_run else 'reset to'} the files on disk")
+    return changes
+    
 def get_processing_db(ppaths=None, cell=None, make_missing=False, params=None):
     """
     Returns a loaded (pandas object) version of the cell's processing.info table, 

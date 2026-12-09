@@ -9,8 +9,9 @@ import rasterio as rio
 import xarray as xr
 
 from ..handler import logger
-from .utils import get_cell_list_from_grid_param, get_img_list_from_db
+from .utils import get_cell_list_from_grid_param
 from .check_status import read_db
+from .processing_tracker import get_img_list_from_db
 from .project import ProjectPaths
 
 

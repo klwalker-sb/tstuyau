@@ -1126,7 +1126,7 @@ def make_masks(params):
                 processing_db['masking'] = np.nan
 
             ## This is a general process db that tracks what processes have been run for each cell
-            db = TuyauDataBase(str(ppaths.ms.parent / f'{int(grid):06d}.db'))
+            db = TuyauDataBase(str(ppaths.ms.parent / f'{int(grid):06d}_tuyau.db'))
 
             check_download_db = params['status']['check_downloads']
         
