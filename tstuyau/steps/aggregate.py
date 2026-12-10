@@ -233,7 +233,6 @@ def get_scene_candidates(ppaths, params, cell=None, min_valid_pct=90, min_filesi
         kept.update({n: cands[n] for n in keep})
     return kept
 
- 
 
 def pick_closest_scene(cands, target, day_flex=0):
     '''
@@ -646,8 +645,34 @@ def make_ts_composite(params):
                         dst.descriptions = tuple(comp_band_names)
 
     return out_ras, comp_band_names
-    
 
+    
+def flatten_bands(ras, flatten_by, nodata=0):
+    with rio.open(ras) as src:
+        data = src.read()
+        src_nodata = src.nodata
+
+    valid = data != 0
+    for nd in (nodata, src_nodata):
+        if nd is not None:
+            valid &= data != nd
+    any_valid = valid.any(axis=0)
+
+    if flatten_by == 'bi':
+        out = any_valid.astype(data.dtype)
+    elif flatten_by in ('first', 'last'):
+        if flatten_by == 'first':
+            idx = valid.argmax(axis=0)
+        else:
+            idx = data.shape[0] - 1 - valid[::-1].argmax(axis=0)
+        out = np.take_along_axis(data, idx[None], axis=0)[0]
+        out[~any_valid] = 0
+    else:
+        raise ValueError(f"flatten_by must be 'first', 'last', or 'bi', not {flatten_by}")
+
+    return out[None]
+
+    
 def mosaic_cells(params, out_path=None):
     '''
     Mosaics classified results for a set of cells or tiles
@@ -668,6 +693,9 @@ def mosaic_cells(params, out_path=None):
     If a buffer distance was used when creating data for each grid cell (<buffer> > 0), 
           will unbuffer cells before mosaicking to remove edge effects
       make sure <buffer> param is set to original value. This does not apply to mosaics of tiles (chunks of cells).
+
+    If <classify:flatten_by> is set to something other than None, will flatten band stack into a single band wile mosaicking.
+      output pixel value can be binary ('bi'), first observation ('first') or last observation ('last')
     '''
     ppaths = ProjectPaths(params, grid=None)
     if out_path:
@@ -683,26 +711,32 @@ def mosaic_cells(params, out_path=None):
     prefix = ''
     if params['project_prefix']:
         prefix = params['project_prefix']
-                    
+        
+    flatten_by = None
+    flattentag=''
+    if params['classify']['flatten_by'] and params['classify']['flatten_by'] not in ('','None'):
+        flatten_by = params['classify']['flatten_by']
+        flattentag=f'_Flat{flatten_by}'
+
     if params['grids']:
-        mosaic_cells = True
+        mosaic_by_cell = True
         
         if isinstance(params['grids'], int):
             params['grids'] = [params['grids']]
         elif isinstance(params['grids'], list):
             cells = params['grids']
             if not out_path:
-                out_path = Path(out_dir) / f"{params['classify']['name']}_mosaic.tif"
+                out_path = Path(out_dir) / f"{params['classify']['name']}_mosaic{flattentag}.tif"
         elif isinstance(params['grids'], str):
             if 'tile' in params['grids'].lower():
                 tilenum = int(params['grids'].lower().split('/')[-1].split('tile')[1].split('.')[0])
-                cell_list = ppaths.tiles/f'{prefix}Tile{tilenum}.csv'
+                cell_list = ppaths.tiles/f'{prefix}Tile{tilenum}_{flattentag}.csv'
                 if not out_path:
-                    out_path = Path(out_dir) / f"{prefix}Tile{tilenum}_{params['classify']['name']}.tif"
+                    out_path = Path(out_dir) / f"{prefix}Tile{tilenum}_{params['classify']['name']}{flattentag}.tif"
             elif params['grids'].endswith('.csv'):
                 cell_list = params['grids']
                 if not out_path:
-                    out_path = Path(out_dir) / f"{Path(params['grids']).stem}_{params['classify']['name']}.tif"
+                    out_path = Path(out_dir) / f"{Path(params['grids']).stem}_{params['classify']['name']}{flattentag}.tif"
             else:
                 logger.warning("if using params['grids'], needs to be a list, a string like 'Tile9'," 
                                "or the path of a .csv file containing the cell list")
@@ -715,16 +749,16 @@ def mosaic_cells(params, out_path=None):
         try:
             tilenum = int(params['classify']['chunk_tile'])
         except (ValueError, TypeError):
-            mosaic_cells = False
+            mmosaic_by_cell = False
         else:
-            cell_list = ppaths.tiles/f'{prefix}Tile{tilenum}.csv'
+            cell_list = ppaths.tiles/f'{prefix}Tile{tilenum}{flattentag}.csv'
             cells = []
             with open(cell_list, newline='') as cell_file:
                 for row in csv.reader(cell_file):
                     cells.append (row[0])
-            mosaic_cells = True
+            mmosaic_by_cell = True
         
-    if mosaic_cells == True:
+    if mosaic_by_cell == True:
         logger.debug(f"mosaicking cells:{cells}")
         
         for cell in cells:
@@ -739,26 +773,24 @@ def mosaic_cells(params, out_path=None):
                 comp_path = Path(params['classify']['comp_dir']).parent / f'{int(cell):06d}'
             else: 
                 comp_path = ppaths.ms.parent / params['classify']['comp_dir']
-            if not comp_path.is_dir:
-                logger.warning(f"comp_path {comp_path} does not exist. Use 'input_dir' for 'comp' folder in main directory,"
+            if not comp_path.is_dir():
+                logger.warning(f"comp_path {comp_path} does not exist.") 
+                logger.debug(f"  Use 'input_dir' for 'comp' folder in main directory,"
                                f" 'backup' for 'comp' folder in backup directory (with optional subfolder set as local_dir)"
                                f" 'tmp' for 'comp' folder in scratch drive, any other string for sub folder in the main directory"
                                f" or the directory that is the parent of all cell files"
                                f" You put {params['classify']['comp_dir']}")
         
             logger.debug(f'Looking in {comp_path} for individual inputs')
-            if not comp_path.is_dir():
-                logger.warning(f"there is no comp folder {comp_path} for cell {cell}.")
+            matches = glob.glob(str(comp_path) + f"/*{params['classify']['name']}*.tif")
+            if len(matches) == 0:
+                logger.warning(f"no raster was created for cell {cell} for model {params['classify']['name']}.")
+            elif len(matches) > 1:
+                logger.warning(f"more than one raster containing {params['classify']['name']}" 
+                                f"was found for cell {cell}. -- using first match")
+                ras_list.append(matches[0])
             else:
-                matches = glob.glob(str(comp_path) + f"/*{params['classify']['name']}*.tif")
-                if len(matches) == 0:
-                    logger.warning(f"no raster was created for cell {cell} for model {params['classify']['name']}.")
-                elif len(matches) > 1:
-                    logger.warning(f"more than one raster containing {params['classify']['name']}" 
-                                   f"was found for cell {cell}. -- using first match")
-                    ras_list.append(matches[0])
-                else:
-                    ras_list.append(matches[0])
+                ras_list.append(matches[0])
                 
     else:
         if isinstance(params['classify']['chunk_tile'], list):
@@ -771,11 +803,11 @@ def mosaic_cells(params, out_path=None):
         in_dir = out_dir
         out_dir = ppaths.mosaics
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = Path(out_dir) / f"{prefix}All_{params['classify']['name']}.tif"
+        out_path = Path(out_dir) / f"{prefix}All_{params['classify']['name']}{flattentag}.tif"
         logger.info(f"mosaicking tiles:{tiles}")
         
         for n in tiles:
-            tile_path = Path(in_dir) / f"{prefix}Tile{n}_{params['classify']['name']}.tif"
+            tile_path = Path(in_dir) / f"{prefix}Tile{n}_{params['classify']['name']}{flattentag}.tif"
             ras_list.append(tile_path)
         
     logger.debug(f' ras_list = {ras_list} \n')
@@ -784,33 +816,40 @@ def mosaic_cells(params, out_path=None):
     with rio.open(ras_list[0], 'r') as src_exmp:
         out_meta = src_exmp.meta.copy()
         band_names = src_exmp.descriptions
-    logger.debug(f"these arie {src_exmp.meta['count']}-band rasters")
-            
-    if params['buffer']:
-        ## unbuffer to remove edge effects
-        #res = params['res']
-        src_datasets = []
-        mem_files = []
-        
+    logger.debug(f"these are {src_exmp.meta['count']}-band rasters")
+
+    if flatten_by:
+        out_meta.update(count=1)
+        band_names = (flatten_by,)
+        nodata = 0
+        if params['reconstruct']['nodata']:
+            nodata = params['reconstruct']['nodata']
+
+    src_datasets = []
+    mem_files = []
+
+    if params['buffer'] or flatten_by:
         for ras in ras_list:
             with rio.open(ras) as src:
-                res = src.res[0]
-                extrapix_x = math.ceil(params['buffer'] / res)
-                extrapix_y = math.ceil(params['buffer'] / res)
-                
-                window = rio.windows.Window(
-                    col_off=extrapix_x,
-                    row_off=extrapix_y,
-                    width=src.width - (2 * extrapix_x),
-                    height=src.height - (2 * extrapix_y),
-                )
+                ## unbuffer to remove edge effects (pad = 0 if no buffer)
+                pad = math.ceil(params['buffer'] / src.res[0]) if params['buffer'] else 0
+                rows = slice(pad, src.height - pad)
+                cols = slice(pad, src.width - pad)
+
                 kwargs = src.meta.copy()
-                crop_transform = rio.windows.transform(window, src.transform)
-                data = src.read(window=window)
+                crop_transform = rio.windows.transform(
+                    rio.windows.Window(pad, pad, src.width - 2 * pad, src.height - 2 * pad),
+                    src.transform)
+
+                if flatten_by:
+                    data = flatten_bands(ras, flatten_by, nodata=nodata)[:, rows, cols]
+                else:
+                    data = src.read()[:, rows, cols]
 
                 kwargs.update({
-                    "height": window.height,
-                    "width": window.width,
+                    "count": data.shape[0],
+                    "height": data.shape[1],
+                    "width": data.shape[2],
                     "transform": crop_transform,
                 })
 
@@ -820,7 +859,7 @@ def mosaic_cells(params, out_path=None):
 
                 mem_files.append(mem_file)
                 src_datasets.append(mem_ds)
-        
+
         mosaic, output = merge(src_datasets)
 
     else:
@@ -848,10 +887,9 @@ def mosaic_cells(params, out_path=None):
                        "you can save the mosaic for now by setting classify:save_mosaic = True")
         ## TODO: add vrt method
 
-    if params['buffer']:
-        for ds in src_datasets:
-            ds.close()
-        for mf in mem_files:
-            mf.close()
+    for ds in src_datasets:
+        ds.close()
+    for mf in mem_files:
+        mf.close()
 
     return out_path

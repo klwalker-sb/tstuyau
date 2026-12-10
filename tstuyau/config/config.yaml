@@ -649,10 +649,11 @@ classify:
   existing_mod: None
   ## <classify:test> sends product to scratch directory if =True
   test: False
-  
   ## <classify:name> is the common string for the final classified mosaic. This should be the model name, but can be reset here for flexibility. 
   name: None
   save_mosaic: True
+  ## <flatten_by> if not None, will flatten stack of rasters into a single band while mosaicking. Options are None|'first'|'last'|'bi'
+  flatten_by: None
   ## <classify:chunked_map> True if the full map is chunked into blocks of cells
   ##    if so, the cells in each chunk are defined in a .csv file in <backup_dir>/mosaics/lists/<classify:tile_prefix>/Tile<classify:chunk_tile>.csv
   chunked_map: True
