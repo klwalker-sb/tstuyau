@@ -96,6 +96,10 @@ coreg:
 clean:
   ## <clean:delete_record> deletes recode from database. = True if want to rerun steps, False if want to keep record as processed but delete raw files
   delete_record: False
+  ## <clean:keep_skipped> if <clean:delete_record> is true, this will protect images marked with <clean:skip_flag> so they are not reprocessed later
+  keep_skipped: False
+  ## clean:skip_flag: marker at end of file name that signals this file is to be skipped for further processing
+  skip_flag: 'X'
   ## <clean:date_range> = [0] if all dates to be run. Else [YYYYMMDD, YYYYMMDD], or [YYYYMMDD] for a single image
   date_range: [0]
   ## <clean:sat_sensors>: 'All' or "LS2' for all Sentinel-2 & Landsat, 'L' for all Landsat only, 'S2' for all Sentinel-2 only, or S2A,S2B,LT05,LE07,LC08,LC09

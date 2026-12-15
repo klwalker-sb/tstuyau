@@ -36,6 +36,7 @@ from .mask_utils import (
     extract_sun_angles,
     get_mask_kwargs,
     get_masked_and_valid,
+    needs_angles,
 )
 from .processing_tracker import match_brdf_files_to_record, match_dl_files_to_record
 from .project import ProjectPaths
@@ -46,7 +47,6 @@ from .utils import (
     get_cell_list_from_grid_param,
     get_pending_gee_files,
     get_sensor_dirs,
-    get_sensor_family,
     get_sensor_family_from_filename,
     get_sensor_param_for_mask,
     get_sensor_prefixes,
@@ -72,6 +72,7 @@ SHADOWCAST_DEFAULTS = {
         'cloud_band_min': None,           # ... and minimum value (reflectance x 10000); None = no growing
         # --- cast_cloud_shadows ---
         'dark_nir': 700., 'dark_swir2': 800.,
+        'rel_dark': 0.6,
         'shadow_match_nir': 350., 'shadow_match_swir2': 600.,   # stricter thresholds used only to choose WHERE the shadow is
         'min_similarity': 0.11, 'min_inside': 0.3, 'h_min': 200., 'h_max': 12000., 'max_samples': 20000,
         'project_core': True, 'rel_dark': None, 'rel_win': 151,
@@ -213,6 +214,10 @@ def cast_cloud_shadows(cloud, nir, swir2, zenith, azimuth, res, water=None, fill
         with np.errstate(invalid='ignore'):
             score = dark & (nir < (dark_nir if shadow_match_nir is None else shadow_match_nir)) \
                     & (swir2 < (dark_swir2 if shadow_match_swir2 is None else shadow_match_swir2))
+    if rel is not None:
+        score = score | (rel & dark)
+    if native_shadow is not None and native_mode in ('candidate', 'all'):
+        score = score | (native_shadow & ~excl)
         
     if stats is not None:                   # optional diagnostics, filled in for the caller
         stats['dark_pct'] = 100.0 * dark.sum() / max((~fill).sum(), 1)
@@ -644,17 +649,11 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
             processing_db[c] = np.nan
     angle_cols = ['sun_zenith', 'sun_azimuth'] + (['view_zenith', 'view_azimuth'] if sensor == 'sentinel-2' else [])
     scene_ids = list(dict.fromkeys(file_to_scene.values()))
-    if scene_ids and processing_db.loc[scene_ids, angle_cols].isna().any(axis=1).any():
-        fam = get_sensor_family(sensor)
-        code, folder, metafile = fam['unq'], fam['dir'], fam['metafile']
+    if scene_ids and needs_angles(processing_db, scene_ids, sensor).any():
         logger.info(f'{sensor}: sun/view angles missing for some scenes; extracting from metadata')
-        db_path = cell_dir / 'processing.info'
-        extract_sun_angles(db_path, cell_dir / folder / 'scene.info', code, metafile)
-        fresh = pd.read_pickle(db_path)
+        fresh = extract_sun_angles(cell_dir, sensor, scene_ids=scene_ids)
         for c in angle_cols:
-            if c in fresh:
-                processing_db[c] = fresh[c]
- 
+            processing_db[c] = fresh[c]
     n_ok, n_skip = 0, 0
     for img_path, scene_id in file_to_scene.items():
         row = processing_db.loc[scene_id]
@@ -759,6 +758,10 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
                             f"max {max(sims, default=0):.2f}, median {float(np.median(sims)) if sims else 0:.2f} "
                             f"(min_similarity {cfg['min_similarity']}); sun az/zen {azimuth:.1f}/{zenith:.1f}, "
                             f"view az/zen {view_azimuth:.1f}/{view_zenith:.1f}")
+                v = ~fill
+                if v.any():
+                    pct = lambda a: np.nanpercentile(a[v], [1, 5, 50]).round(0)
+                    logger.info(f'   NIR p1/p5/p50 {pct(nir)}, SWIR2 p1/p5/p50 {pct(swir)}')
                 for n_px, r0, c0, sim, shift, nir_m, swir_m in sorted(stats['objects'], key=lambda o: o[0], reverse=True)[:5]:
                     if shift is not None:       # largest cloud objects: where did the best match fall?
                         h = math.hypot(*shift) * res / stats['offset_per_m']
@@ -780,8 +783,9 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
         except Exception as e:
             if cfg['raise_errors']:
                 raise
-            # no MASKFAIL rename here: the native mask's name is built from the image stem, so renaming the image
-            # would orphan it
+            ## Rename the file that failed masking with the skip_flag at the end
+            p = Path(img_path)
+            p.rename(p.parent / f'{p.stem}_MASKFAIL{skip_flag}{p.suffix}')
             logger.warning(f'Failed to make cloud shadow mask for {img_path.name}: {e}')
             n_skip += 1
             processing_db.loc[scene_id, db_col] = 'ERROR'
@@ -1009,37 +1013,40 @@ def make_aggregate_mask(ppaths, mask_method, mask_dir=None, start_date=None, end
     ## output names
     phase = 'postproc' if post_proc else 'preproc'
     tag = '-'.join(image_type) if isinstance(image_type, (list, tuple)) else image_type
-    prefix = f'{mask_name}_{phase}_{tag}' if tag else f'{mask_name}_{pahse}_ALL'
+    prefix = f'{mask_name}_{phase}_{tag}' if tag else f'{mask_name}_{phase}_ALL'
     if start_date:
         s_parts, e_parts = start_date.split('-'), end_date.split('-')
         prefix = f'{prefix}_{s_parts[0]}{s_parts[1]}-{e_parts[0]}{e_parts[1]}'
     if stacking:
         prefix = f'{prefix}_{stacking}'
     
+    do_write = bool(write_ras) and str(write_ras).lower() not in ('false', '', 'none')
+    paths = {p: out_dir / f'{prefix}_{p}.tif' for p in outputs} if do_write else {}
 
     rows = []
     with ExitStack() as es:
+        ## open each output once; every period then writes its own band
+        dsts = {p: es.enter_context(rio.open(path, 'w', **{**profile, 'count': len(labels), 'compress': 'lzw',
+                                                           **AGG_MASK_PRODUCTS[p]}))
+                for p, path in paths.items()}
+
         for band, label in enumerate(labels, start=1):
             obs = by_period[label]
             if not obs:
                 logger.warning(f'no {mask_name} observations for {label}; band {band} left empty')
-            res = get_counts_for_aggregation_period(obs, shape, mask_val, bounds[label], gap_on)
-            if write_ras and write_ras not in('False',''):
-                for p, dst in dsts.items():
-                    paths = {p: out_dir / f'{prefix}_{p}.tif' for p in outputs}
-                    dsts = {p: es.enter_context(rio.open(path, 'w', **{**profile, 'count': len(labels), 'compress': 'lzw',
-                                                           **AGG_MASK_PRODUCTS[p]}))
-                for p, path in paths.items()}
-                    dst.write(res[p].astype(AGG_MASK_PRODUCTS[p]['dtype']), band)
-                    dst.set_band_description(band, label)
-            else:
-                paths = {}
+            counts = get_counts_for_aggregation_period(obs, shape, mask_val, bounds[label], gap_on)
+
+            for p, dst in dsts.items():
+                dst.write(counts[p].astype(AGG_MASK_PRODUCTS[p]['dtype']), band)
+                dst.set_band_description(band, label)
+
             ## per-period raster averages
-            has_obs = res['per_masked'] != 255                 # pixels with at least one valid observation
+            has_obs = counts['per_masked'] != 255              # pixels with at least one valid observation
             row = {'period': label, 'n_observations': len(obs), 'valid_px': int(has_obs.sum())}
             for p in outputs:
-                arr = res[p]
-                ok = (arr != AGG_MASK_PRODUCTS[p]['nodata']) if p.endswith('gap') else (has_obs & (arr != AGG_MASK_PRODUCTS[p]['nodata']))
+                arr = counts[p]
+                valid = arr != AGG_MASK_PRODUCTS[p]['nodata']
+                ok = valid if p.endswith('gap') else (has_obs & valid)
                 row[f'{p}_avg'] = float(arr[ok].mean()) if ok.any() else np.nan
             rows.append(row)
 

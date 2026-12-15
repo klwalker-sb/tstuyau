@@ -6,7 +6,7 @@ import pandas as pd
 
 from ..handler import logger
 from .constants import FILENAME_DATE_INDEX, FILENAME_DATE_INDEX_GEE
-from .processing_tracker import get_processing_db, reconstruct_db
+from .processing_tracker import flag_skip, get_processing_db, reconstruct_db, sync_skip_flags
 from .project import ProjectPaths
 from .utils import(
     get_cell_list_from_grid_param,
@@ -39,7 +39,13 @@ def remove_files(folder, *patterns):
             if f.is_file():
                 logger.info(f'deleting {f}')
                 f.unlink()
-                
+
+def select_files(folder, pattern, *args, **kwargs):
+    '''Files in <folder> matching glob <pattern> that pass select_names (same remaining arguments).'''
+    files = sorted(Path(folder).glob(pattern))
+    keep = set(select_names([f.name for f in files], *args, **kwargs))
+    return [f for f in files if f.name in keep]
+    
 def update_processing_rec(fbase, processing_db, ppaths, stage, unblock=True, prep_rerun=False, treat_brdf='flag_X', db_only=False):
     '''
     Updates the record with id <fbase> in <processing_db> (usually processing.info)
@@ -69,8 +75,7 @@ def update_processing_rec(fbase, processing_db, ppaths, stage, unblock=True, pre
  
     if not unblock and not prep_rerun:
         ## Flag records rather than deleting them so they will not be reprocessed in future
-        processing_db.loc[idx, 'skip'] = True
-        processing_db.loc[idx, 'skip_reason'] = 'user QC'
+        flag_skip(processing_db, idx, 'user QC')    ## keeps any existing skip_reason
     elif unblock:
         logger.info(f'removing all occurences of {fbase} -- brdf and record in processing database')
  
@@ -109,7 +114,7 @@ def update_processing_rec(fbase, processing_db, ppaths, stage, unblock=True, pre
  
     return processing_db
 
-def clean_from_list(params, ppaths, processing_db):
+def clean_from_list(params, ppaths, processing_db, protected=()):
     '''Cleans the images named in <params:clean:xlist> (a list, or a csv/text file of basenames in the cell folder).'''
 
     if processing_db is None:
@@ -124,22 +129,25 @@ def clean_from_list(params, ppaths, processing_db):
  
     for fn in xlist:
         logger.info(f'cleaning {fn}')
+        scene = get_img_params_from_brdf_filename(fn)['dlid'] if fn.startswith('L3') else fn.split('.')[0]
+        if scene in protected:
+            logger.info(f'skipping {fn}: flagged skip')
+            continue
         if not fn.startswith('L3'):   ## these are already download ids and should match exactly
             update_processing_rec(fn.split('.')[0], processing_db, ppaths, stage='download', unblock=False)
-        else:
-            brdf_id = '_'.join(fn.split('_')[:5])
-            if params['clean']['prep_rerun']:
-                update_processing_rec(brdf_id, processing_db, ppaths, stage='brdf', unblock=False, prep_rerun=True)
-            elif params['clean']['treat_brdf'].startswith('flag'):
-                alt = params['clean']['treat_brdf'].split('_')[1]
-                try:
-                    (ppaths.ms / f'{fn}.nc').rename(ppaths.ms / f'{fn}_{alt}.nc')
-                    update_processing_rec(brdf_id, processing_db, ppaths, stage='brdf', unblock=False,
+        elif params['clean']['prep_rerun']:
+            update_processing_rec(brdf_id, processing_db, ppaths, stage='brdf', unblock=False, prep_rerun=True)
+        elif params['clean']['treat_brdf'].startswith('flag'):
+            alt = params['clean']['treat_brdf'].split('_')[1]
+            try:
+                (ppaths.ms / f'{fn}.nc').rename(ppaths.ms / f'{fn}_{alt}.nc')
+                update_processing_rec(brdf_id, processing_db, ppaths, stage='brdf', unblock=False,
                                       treat_brdf=params['clean']['treat_brdf'])
-                except Exception as e:
-                    logger.warning(f'ERROR {e}')
-            else:
-                logger.warning("OOPS -- dont know what to do with these records. Need to set <clean:prep_rerun> to True or give <clean:treat_brdf> a name starting with 'flag'")
+            except Exception as e:
+                logger.warning(f'ERROR {e}')
+        else:
+            logger.warning("OOPS -- dont know what to do with these records. Need to set <clean:prep_rerun> to True"
+                           "or give <clean:treat_brdf> a name starting with 'flag'")
  
  
 def clean_by_filter(params, ppaths, processing_db):
@@ -184,7 +192,7 @@ def clean_by_filter(params, ppaths, processing_db):
         return processing_db
     elif processing_db is None:
         logger.info ('remaking database...')
-        processing_db = reconstruct_db(ppaths=ppaths)
+        processing_db = get_processing_db(ppaths, cell=ppaths.ms.parent.name, make_missing=True)
     
     logger.info(f"cleaning {'database records' if db_only else 'files'} from sensors: {sensors} for dates: {date_range[0]} to {date_range[1]}")
  
@@ -266,6 +274,9 @@ def clean(params):
 
      If <clean:delete_record> is True, the record is deleted from the database to unblock future processing of download and brdf files
         by default, <clean:delete_record> is False so that processes are not repeated after input files are removed.
+     If <clean:keep_skipped> is True (default False), images flagged skip are never reprocessed: first the database is synced with the brdf
+         file names (a name ending in <clean:skip_flag>, default 'X', sets db columns skip = True and, if empty, skip_reason), then records and
+         brdf files of all skip == True images are left alone by 'downloads' (even with <delete_record>), 'brdf' and xlist cleaning.
      If clean() is being run specifically to clean out and rerun a corrupted file, set <clean:prep_rerun> to True to prep those files for filtered processing. 
      If <clean:db_only> is True, no files are touched: only the database records are updated.
          Use this when the files have already been removed but the images need to be reprocessed.
@@ -289,7 +300,12 @@ def clean(params):
             logger.info(f'making folder at {rerun_dir}')
             for d in get_sensor_dirs(rerun_dir).values():
                 d.mkdir(parents=True, exist_ok=True)
- 
+
+        protected = set()
+        if params['clean'].get('keep_skipped') and processing_db is not None:
+            protected = sync_skip_flags(ppaths.ms, processing_db, params['clean'].get('skip_flag', 'X'))
+            logger.info(f'{len(protected)} images are flagged skip and will not be cleaned or reprocessed')
+            
         if params['clean']['xlist']:
             clean_from_list(params, ppaths, processing_db)
         else:

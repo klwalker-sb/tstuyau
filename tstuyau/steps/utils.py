@@ -171,6 +171,23 @@ def select_files(folder, pattern, *args, **kwargs):
     keep = set(select_names([f.name for f in files], *args, **kwargs))
     return [f for f in files if f.name in keep]
 
+def list_metadata_files(cell_dir, sensor):
+    '''Metadata files in the cell's download folder for <sensor> ('landsat' or 'sentinel-2'); listed once per call.'''
+    fam = get_sensor_family(sensor)
+    folder = Path(cell_dir) / fam['dir']
+    if not folder.is_dir():
+        logger.warning(f'{sensor}: download folder {folder} does not exist')
+        return []
+    key = fam['metafile'].lower()
+    return [p for p in folder.iterdir() if p.is_file() and key in p.name.lower()]
+
+def find_metadata_file(scene_id, meta_files):
+    '''The metadata file for <scene_id> (its name starts with the id), or None.'''
+    hits = sorted(p for p in meta_files if p.name.startswith(scene_id))
+    if len(hits) > 1:
+        logger.warning(f'{len(hits)} metadata files match {scene_id}; using {hits[0].name}')
+    return hits[0] if hits else None
+    
 def get_full_numpix(params):
     '''{family: pixels in a full scene clipped to the buffered cell}, from params['grid_size'], 
     params['buffer'] and params['res'] (all m).'''

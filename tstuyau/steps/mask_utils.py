@@ -32,8 +32,11 @@ from .utils import (
     get_cell_list_from_grid_param,
     get_image_basename,
     get_sensor_family,
+    get_sensor_family_from_filename,
     get_sensor_param_for_mask,
     get_sensors,
+    find_metadata_file,
+    list_metadata_files,
 )
 
 AGG_MASK_PRODUCTS = {   # output name -> dtype / nodata of the written raster
@@ -62,6 +65,8 @@ KERNEL_DISC = np.array([[0, 1, 1, 1, 0],
 
 SENTINEL2_ID_PATTERN = re.compile(r'^(?P<base>.+)_(?P<idx>\d+)_(?P<suffix>L2A)$')
 
+ANGLE_COLS = ['sun_zenith', 'sun_azimuth', 'view_zenith', 'view_azimuth']
+
 def _sibling_scene_id(scene_id, new_idx=0):
     '''
     Sentinel-2 scene ids here follow {base}_{idx}_L2A, where idx
@@ -71,7 +76,7 @@ def _sibling_scene_id(scene_id, new_idx=0):
     if scene_id doesn't match that pattern or is already new_idx.
     '''
     m = SENTINEL2_ID_PATTERN.match(scene_id)
-    if not m or m.group('idx') == new_idx:
+    if not m or m.group('idx') == str(new_idx):
         return None
     return f"{m.group('base')}_{new_idx}_{m.group('suffix')}"
     
@@ -109,82 +114,97 @@ def get_sentinel2_sun_angles(mtd_tl_path):
     azimuth = float(root.find('.//Mean_Sun_Angle/AZIMUTH_ANGLE').text)
     return zenith, azimuth
 
-def extract_sun_angles(processing_info_path, scene_info_path, sensor, metadata_col):
-    """Parses sun zenith/azimuth from each scene's metadata file (referenced in scene_info) and writes 
-    them into processing_info, keyed by scene id.
-    """
-    processing_info = pd.read_pickle(processing_info_path)
-    scene_info = pd.read_pickle(scene_info_path)
-
-    for col in ('sun_zenith', 'sun_azimuth', 'view_zenith', 'view_azimuth'):
-        if col not in processing_info.columns:
-            processing_info[col] = pd.NA
-
-    parser = get_sentinel2_sun_angles if sensor == 'S2' else get_landsat_sun_angles
-
-    n_ok, n_missing, n_failed = 0, 0, 0
-    for _, row in scene_info.iterrows():
-        scene_id = row['id']
-        meta_path = row[metadata_col]
-
-        if scene_id not in processing_info.index:
-            logger.warning(f"{scene_id} not in processing.info; skipping")
-            n_missing += 1
-            continue
-        if pd.isna(meta_path) or not Path(meta_path).is_file():
-            logger.warning(f"Metadata file missing on disk for {scene_id}; skipping")
-            n_missing += 1
-            continue
-
-        zenith = azimuth = None
+def read_scene_angles(meta_path, sensor):
+    '''{sun_zenith, sun_azimuth, view_zenith, view_azimuth} from one metadata file.
+    Raises if the sun angles cannot be parsed (corrupt file). Missing S2 view angles come back as NaN;
+    Landsat is treated as nadir (0, 0).'''
+    if sensor == 'sentinel-2':
+        sun_z, sun_a = get_sentinel2_sun_angles(meta_path)
         try:
-            zenith, azimuth = parser(meta_path)
+            view_z, view_a = get_sentinel2_view_angles(meta_path)
         except Exception as e:
-            ## can get angles from sibling file (same acquisition from a different collection)
-            sibling_id = _sibling_scene_id(scene_id, new_idx='0') if sensor == 'S2' else None
-            sibling_match = scene_info.loc[scene_info['id'] == sibling_id] if sibling_id else None
+            logger.warning(f'No view angles in {Path(meta_path).name} ({e}); stored as missing, treated as nadir')
+            view_z = view_a = np.nan
+    else:
+        sun_z, sun_a = get_landsat_sun_angles(meta_path)
+        view_z = view_a = 0.0
+    return {'sun_zenith': sun_z, 'sun_azimuth': sun_a, 'view_zenith': view_z, 'view_azimuth': view_a}
 
-            if sibling_match is not None and not sibling_match.empty:
-                sibling_meta_path = sibling_match.iloc[0][metadata_col]
-                try:
-                    zenith, azimuth = parser(sibling_meta_path)
-                    logger.info(
-                        f"{scene_id} metadata failed to parse ({e}); "
-                        f"used sibling {sibling_id}'s sun angles instead"
-                    )
-                    processing_info.loc[scene_id, 'sun_zenith'] = zenith
-                    processing_info.loc[scene_id, 'sun_azimuth'] = azimuth
-                    #processing_info.loc[scene_id, 'sun_angle_source'] = sibling_id
-                    n_ok += 1
-                    continue
-                except Exception as e2:
-                    logger.warning(f"Sibling {sibling_id} also failed to parse: {e2}")
-            if zenith is None:
-                logger.warning(f"Failed to parse sun angles for {scene_id}: {e}")
-                n_failed += 1
+def needs_angles(db, ids, sensor):
+    '''Boolean Series (indexed by <ids>): which scenes still need angles read from metadata.
+    Sun angles: missing. Sentinel-2 view angles: missing or exactly 0.0 (a placeholder from an earlier run;
+    a real S2 view zenith is never exactly 0). For Landsat, 0.0 view angles are the valid nadir value and are ignored.'''
+    ids = list(ids)
+    sub = db.loc[ids, ANGLE_COLS].apply(pd.to_numeric, errors='coerce')
+    stale = sub[ANGLE_COLS[:2]].isna().any(axis=1)
+    if sensor == 'sentinel-2':
+        view = sub[ANGLE_COLS[2:]]
+        stale |= (view.isna() | (view == 0)).any(axis=1)
+    return stale
+    
+def extract_sun_angles(cell_dir, sensor, scene_ids=None, force=False):
+    """Fills sun_zenith / sun_azimuth / view_zenith / view_azimuth in the cell's processing.info for one <sensor>
+    family ('landsat' or 'sentinel-2'), reading each scene's own metadata file (path rebuilt from the scene id).
+    Only scenes with a missing value (S2: any of the four; Landsat: the sun pair) are parsed, so angles already in
+    the db are kept. <force> re-parses every selected scene and overwrites. <scene_ids> restricts the scenes (default: all).
+    If a Sentinel-2 file is missing or will not parse, the idx-0 sibling (same tile/date, other collection) is tried;
+    sun and view angles are the same for both.
+    Writes processing.info and returns the updated table.
+    """
+    db_path = Path(cell_dir) / 'processing.info'
+    db = pd.read_pickle(db_path)
+    #get_processing_db(ppaths=None, cell=None, make_missing=False, params=None)
+    for col in ANGLE_COLS:
+        if col not in db.columns:
+            db[col] = np.nan
+
+    ids = scene_ids if scene_ids is not None else db.index
+    ids = [i for i in dict.fromkeys(ids) if i in db.index and get_sensor_family_from_filename(i) == sensor]
+    if force or not ids:
+        todo = ids
+    else:
+        todo = list(pd.Index(ids)[needs_angles(db, ids, sensor).to_numpy()])
+    logger.info(f'{sensor}: {len(todo)} of {len(ids)} scenes need angles read from metadata')
+    if not todo:
+        return db
+
+    meta_files = list_metadata_files(cell_dir, sensor)
+    n_ok = n_sibling = n_fail = 0
+    for sid in todo:
+        candidates = [sid]
+        sib = _sibling_scene_id(sid) if sensor == 'sentinel-2' else None
+        if sib:
+            candidates.append(sib)
+
+        angles, used = None, None
+        for cid in candidates:
+            path = find_metadata_file(cid, meta_files)
+            if path is None:
+                logger.warning(f'no metadata file found for {cid}')
                 continue
-
-        # view angles come from the same file the sun angles came from
-        view_zenith, view_azimuth = 0.0, 0.0
-        if sensor == 'S2':
             try:
-                view_zenith, view_azimuth = get_sentinel2_view_angles(meta_path)
+                angles, used = read_scene_angles(path, sensor), cid
+                break
             except Exception as e:
-                logger.warning(f"No view angles for {scene_id} ({e}); stored as missing, treated as nadir")
-                view_zenith = view_azimuth = float('nan')
+                logger.warning(f'could not parse {path.name} for {cid}: {e}')
 
-        processing_info.loc[scene_id, 'sun_zenith'] = zenith
-        processing_info.loc[scene_id, 'sun_azimuth'] = azimuth
-        processing_info.loc[scene_id, 'view_zenith'] = view_zenith
-        processing_info.loc[scene_id, 'view_azimuth'] = view_azimuth
+        if angles is None:
+            n_fail += 1
+            continue
+        if used != sid:
+            n_sibling += 1
+            logger.info(f'{sid}: used sibling {used} for sun/view angles')
+        for col, val in angles.items():
+            cur = pd.to_numeric(db.at[sid, col], errors='coerce')
+            placeholder = sensor == 'sentinel-2' and col.startswith('view_') and cur == 0
+            if force or pd.isna(cur) or placeholder:
+                db.at[sid, col] = val
         n_ok += 1
 
-    logger.info(
-        f"Sun angles: {n_ok} extracted, {n_missing} missing, {n_failed} failed "
-        f"-> {processing_info_path}"
-    )
-    pd.to_pickle(processing_info, processing_info_path)
-    return processing_info
+    logger.info(f'{sensor}: angles extracted for {n_ok} scenes ({n_sibling} via sibling), {n_fail} failed -> {db_path}')
+    if n_ok:
+        pd.to_pickle(db, db_path)
+    return db
     
 def get_mask_kwargs(img_dir, params, mask_args=None, sensor=None):
     """Where a mask lives and what it is called: MASKS[method] (plus its <sensor> sub-dict), overridden by params.

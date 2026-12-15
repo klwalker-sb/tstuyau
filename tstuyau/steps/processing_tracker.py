@@ -10,6 +10,7 @@ from .utils import (
     get_img_params_from_brdf_filename, 
     get_sensor_prefixes, 
     get_sensor_dirs,
+    get_image_list_for_type,
     parse_image_params_from_filename,
     select_names,
 )
@@ -113,7 +114,59 @@ def match_brdf_files_to_record(brdf_dir, processing_db, exclude=None, method='st
     
     return file_to_scene
 
+def sync_brdf_ids(brdf_dir, processing_db, dry_run=True):
+    """
+    Resets 'brdf_id' in processing_db to the name of the brdf file on disk (up to the processing date and collection, e.g.
+    L3B_S2A_brdf35HNE0L2A_20220824_20261118_C01.nc) wherever the two disagree, e.g. when files were reprocessed but the database was not saved.
+    Returns {scene id: (old brdf_id, new brdf_id)}. The database is only changed if dry_run is False (and is not saved here).
+    """
+    changes = {}
+    for f, scene in match_brdf_files_to_record(brdf_dir, processing_db).items():
+        new_id = '_'.join(f.stem.split('_')[:6]) + '.nc'
+        old_id = processing_db.at[scene, 'brdf_id']
+        if isinstance(old_id, str) and old_id.startswith(new_id[:-3]):
+            continue
+        if scene in changes:
+            logger.warning(f'more than one brdf file for {scene}: {changes[scene][1]} and {new_id}; keeping the first')
+            continue
+        changes[scene] = (old_id, new_id)
+    if not dry_run:
+        for scene, (_, new_id) in changes.items():
+            processing_db.at[scene, 'brdf_id'] = new_id
+    logger.info(f"{len(changes)} brdf_ids {'differ from' if dry_run else 'reset to'} the files on disk")
+    return changes
 
+def flag_skip(processing_db, idx, reason='user QC'):
+    """
+    Marks record <idx> skip = True (so it is not reprocessed). An existing skip_reason is kept; <reason> is only used if it is empty.
+    Changes the database in place (not saved here).
+    """
+    for col, default in (('skip', False), ('skip_reason', np.nan)):
+        ## object dtype, as an all-empty column is read back as float and cannot then hold True or text
+        if col not in processing_db.columns:
+            processing_db[col] = pd.Series(default, index=processing_db.index, dtype=object)
+        elif processing_db[col].dtype != object:
+            processing_db[col] = processing_db[col].astype(object)
+    processing_db.at[idx, 'skip'] = True
+    if pd.isna(processing_db.at[idx, 'skip_reason']) or processing_db.at[idx, 'skip_reason'] == '':
+        processing_db.at[idx, 'skip_reason'] = reason
+
+        
+def sync_skip_flags(brdf_dir, processing_db, skip_flag='X'):
+    """
+    Makes the database agree with the brdf file names. Every record whose brdf file name ends with <skip_flag>
+    (any of its letters, just before the suffix, e.g. ..._C01_coreg_cloudyX.nc) gets skip = True, and skip_reason (only if empty)
+    is set to the last part of the name before the flag (e.g. 'cloudy'; 'flagged' if there is none).
+    Changes the database in place (not saved here).
+    Returns the set of ids of all records with skip == True afterwards, including ones already flagged in the database.
+    """
+    for f, scene in match_brdf_files_to_record(brdf_dir, processing_db).items():
+        if f.stem.endswith(tuple(skip_flag)):
+            parts = [t.rstrip(skip_flag) for t in f.stem.split('_')[6:]]     ## text added to the name after the _C01 token
+            flag_skip(processing_db, scene, ([t for t in parts if t] or ['flagged'])[-1])
+    return set(processing_db.index[processing_db['skip'] == True]) if 'skip' in processing_db.columns else set()
+
+    
 def match_dl_files_to_record(dl_dir, processing_db):
     
     file_to_scene = {}
@@ -139,170 +192,59 @@ def match_dl_files_to_record(dl_dir, processing_db):
     return file_to_scene
 
     
-def reconstruct_db(ppaths=None, gridcell=None, params=None):
+def reconstruct_db(ppaths=None, gridcell=None, params=None, skip_flag='X'):
     """
-    This checks for an existing processing.info database and creates one if needed from download and brdf folders.
+    Makes (or updates) processing.info for a cell from its download and brdf folders, and returns its path (None if there are no images)
     requires <ppaths> or (<gridcell> and <params>)
-    This is only for cases of corruption or accidental deletion. -- 
-       processing.info is normally created as files are downloaded -- 
+    There is one record per scene (indexed by download id). Records are built from the downloads (dl), then the brdf files
+    brdf files are parsed to inform brdf_id, brdf, bandpass, and coreg (if any files have been coregistered)
+          including scenes whose download has been removed.
+    If processing.info already exists, only scenes that are not yet in it are added.
+    If <skip_flag> is given, records whose brdf file name ends with it are marked skip (see sync_skip_flags), so they are not reprocessed.
+    This is only for cases of corruption or accidental deletion. (processing.info is normally created as files are downloaded) 
     Note: It is best to use original database whenever possible, as this will not recreate error notes,
        nor populate the numpix or coreg shift_x and shift_y columns that are in the original db
     """
     if not ppaths:
         ppaths = ProjectPaths(params, grid=gridcell)
-    brdf_path = ppaths.ms
-    landsat_path = ppaths.ms.parent / 'landsat'
-    sentinel2_path = ppaths.ms.parent / 'sentinel2'
-    processing_info_path = ppaths.ms.parent / 'processing.info'
+    cell_dir = ppaths.ms.parent
+    processing_info_path = cell_dir / 'processing.info'
     
-    modified = False
-    
-    if brdf_path.is_dir():
-        brdf_files = [fi.name for fi in brdf_path.glob('*.nc')]
-    else:
-        brdf_files = []
-    if landsat_path.is_dir():
-        landsat_files = [fi.name for fi in landsat_path.glob('*.tif')]
-    else:
-        landsat_files = []
-    if sentinel2_path.is_dir():
-        sentinel2_files = [fi.name for fi in sentinel2_path.glob('*.tif')]
-    else:
-        sentinel2_files = []
+    brdf_files = get_image_list_for_type(ppaths.ms, 'All')     ## brdf images only (no angle or sharpened files)
+    dl_files = [f for d in get_sensor_dirs(cell_dir).values() for f in sorted(d.glob('*.tif')) if not f.stem.endswith('_mask')]
+    if not brdf_files and not dl_files:
+        logger.warning('WARNING: no images have been downloaded for this cell')
+        return None
         
-    if len(landsat_files) + len(sentinel2_files) + len(brdf_files) == 0:
-        logger.info('WARNING: no images have been downloaded for this cell')
-    else:
-        ## Make new processing db if it does not already exist:
-        if not processing_info_path.is_file():
-            processing_dict = {}
-            # First check for for files in the brdf folder (these are at the most processed stage)
-            if len(brdf_files) > 0:
-                for b in brdf_files:
-                    img_info = get_img_params_from_brdf_filename(b)
-                    dlid = img_info['dlid']
-                    #processing_dict[dlid] = img_info
-                    processing_dict[dlid]['beforeDB'] = True
-                    processing_dict[dlid]['redownload'] = False
-                    processing_dict[dlid]['brdf_id'] = img_info['brdf_id']
-                    processing_dict[dlid]['brdf'] = True
-                    processing_dict[dlid]['brdf_error'] = np.nan
-                    processing_dict[dlid]['bandpass']= img_info['bandpass']
-            ## If no files in brdf folder, reconstruct db from download folders
-            else:
-                for f in landsat_files:
-                    processing_dict[Path(f).stem] = {'dl': f'{landsat_path}/{f}',
-                                                     'beforeDB': True, 
-                                                     'redownload': False
-                                                    }
-                for f in sentinel2_files:
-                    processing_dict[Path(f).stem] = {'dl': f'{sentinel2_path}/{f}',
-                                                     'beforeDB': True, 
-                                                     'redownload': False
-                                                    }
-
-            new_processing_info = pd.DataFrame.from_dict(processing_dict,orient='index')
-            new_processing_info.rename_axis('id', axis=1, inplace=True)
-            pd.to_pickle(new_processing_info, processing_info_path)
-            logger.info(f'{len(new_processing_info)} images downloaded and added to database.')
-            
-        # read in existing db (can be the one that was just created or pre-existing):
+    ## one record per scene. Downloads first, then brdf files (a later file for the same scene, e.g. reprocessed, replaces an earlier one)
+    records = {f.stem: {'dl': str(f), 'beforeDB': True, 'redownload': False} for f in dl_files}
+    coreged = any('coreg' in f.name for f in brdf_files)
+    for f in brdf_files:
+        info = get_img_params_from_brdf_filename(f.name)
+        rec = records.setdefault(info['dlid'], {'beforeDB': True})     ## download has been removed
+        rec.update({'redownload': False, 'brdf_id': info['brdf_id'], 'brdf': True, 'brdf_error': np.nan,
+                    'bandpass': {'True': True, 'False': False}.get(info['bandpass'], np.nan)})
+        if coreged:
+            rec.update({'coreg': True if 'coreg' in f.name else (False if f.stem.endswith('X') else np.nan),
+                        'shift_x': np.nan, 'shift_y': np.nan, 'coreg_error': 'unknown' if f.stem.endswith('X') and 'coreg' not in f.name else np.nan})
+    new_db = pd.DataFrame.from_dict(records, orient='index').rename_axis('id', axis=1)
+    if processing_info_path.is_file():
         processing_db = pd.read_pickle(processing_info_path)
-        
-        ## to fix issues from older version of db already created for some cells:
-        if 'id' not in processing_db:
-            processing_db.rename_axis('id', axis=0, inplace=True)
-        
-        logger.info(f'{len(processing_db)} records in db. {len(landsat_files)} landsat and {len(sentinel2_files)} sentinel images in downloads.')
-
-        if len(processing_db) >= len(landsat_files) + len(sentinel2_files):
-            logger.info('all downloaded images have probably been added to db already')
-        else:
-            logger.info('adding images to db...')
-            new_dls = {}
-            for f in landsat_files:
-                if Path(f).stem in processing_db.index:
-                    continue
-                else:
-                    new_dls[Path(f).stem]={'dl':f'{landsat_path}/{f}','beforeDB':True}
-            for s in sentinel2_files:
-                if Path(s).stem in processing_db.index:
-                    continue
-                else:
-                    new_dls[Path(s).stem]={'dl':f'{sentinel2_path}/{s}','beforeDB':True}
-        
-            if len(new_dls) > 0:
-                new_dl_db = pd.DataFrame.from_dict(new_dls, orient='index')
-                processing_db = pd.concat([processing_db, new_dl_db], sort=False)
-                modified = True
-            
-        if brdf_path.is_dir():
-            if 'brdf' in processing_db:
-                logger.info('brdf data already in database')
-            
-            else: 
-                logger.info('adding brdf info to db...')
-                processing_db['brdf_id'] = np.nan
-                processing_db['brdf_error'] = np.nan
-                processing_db['brdf'] = np.nan
-                processing_db['bandpass'] = np.nan
-                for idx, row in processing_db.iterrows():
-                    match=None
-                    for fi in Path(brdf_path).iterdir():
-                        if fi.endswith('.nc') and (
-                            (idx.startswith('S') and (idx.split('_')[1] in fi.split('_')[2]) and (idx.split('_')[2] == fi.split('_')[3])) or (
-                                idx.startswith('L') and (idx.split('_')[0] == fi.split('_')[1]) and (
-                                idx.split('_')[2] in fi.split('_')[2]) and (idx.split('_')[3] == fi.split('_')[3]))):
-                                match = fi
-                    processing_db.at[idx,'brdf_id']=match
-                    if match is not None:
-                        if match.split('_')[0] == 'L3B':
-                            processing_db.at[idx,'bandpass']=True
-                        elif match.split('_')[0] == 'L3A':
-                            processing_db.at[idx,'bandpass']=False
-                
-                modified = True
-            
-            num_coreged_files = len([fi.name for fi in brdf_path.glob('*coreg.nc')])
-            logger.info(f'{num_coreged_files} images have been coreged')
-            if num_coreged_files == 0:
-                logger.info('coregistration has not yet occured. Processing database is up to date')
-            else:
-                if 'shift_x' in processing_db:
-                    logger.info('coreg data has already been added to database')
-                else:
-                    logger.info('adding coreg info to db...')
-                    processing_db['coreg'] = np.nan
-                    processing_db['shift_x'] = np.nan
-                    processing_db['shift_y'] = np.nan
-                    processing_db['coreg_error'] = np.nan
-                    for idx, row in processing_db.iterrows():
-                        match=None
-                        for fi in  Path(brdf_path).iterdir():
-                            if fi.endswith('.nc'):
-                                if idx.startswith('S'):
-                                    if (idx.split('_')[1] in fi.split('_')[2]) and (idx.split('_')[2] == fi.split('_')[3]):
-                                        match = fi 
-                                elif idx.startswith('L') and (
-                                    idx.split('_')[0] == fi.split('_')[1]) and (idx.split('_')[2] in fi.split('_')[2]) and (idx.split('_')[3] == fi.split('_')[3]):
-                                    match = fi
-                        if match is not None:
-                            if 'coreg' in match:
-                                processing_db.at[idx,'coreg']=True
-                            elif match.endswith('X.nc'):
-                                processing_db.at[idx,'coreg']=False
-                                processing_db.at[idx,'coreg_error']='unknown'
-                            else:
-                                processing_db.at[idx,'coreg']='NaN'                           
-                    modified = True                        
-        else:
-            logger.info('brdfs have not yet been created. Processing database is up to date')
-
-        if modified == True:
-            pd.to_pickle(processing_db, processing_info_path)
-            logger.info('saving new database')
-        
-        return processing_info_path
+        new_db = new_db[~new_db.index.isin(processing_db.index)]
+        logger.info(f'{len(processing_db)} records in db; adding {len(new_db)} scenes found in the download and brdf folders')
+        if len(new_db) == 0:
+            return processing_info_path
+        processing_db = pd.concat([processing_db, new_db], sort=False)
+    else:
+        processing_db = new_db
+        logger.info(f'{len(processing_db)} images found in the download and brdf folders and added to a new database.')
+ 
+    if skip_flag and brdf_files:
+        sync_skip_flags(ppaths.ms, processing_db, skip_flag)
+    pd.to_pickle(processing_db, processing_info_path)
+    logger.info('saving new database')
+    return processing_info_path
+    
 
 def sync_brdf_ids(brdf_dir, processing_db, dry_run=True):
     """
@@ -338,9 +280,10 @@ def get_processing_db(ppaths=None, cell=None, make_missing=False, params=None):
     processing_db_path = ppaths.ms.parent / 'processing.info'
     if not processing_db_path.is_file():
         logger.warning(f'processing.info does not exist for cell {cell}.')
-        if make_missing == True:
-            logger.warning(f'making new one...')
-            processing_db_path = reconstruct_db(ppaths=ppaths, gridcell=cell, params=params)
-        else:
+        if not make_missing:
+            return None
+        logger.warning(f'making new one...')
+        processing_db_path = reconstruct_db(ppaths=ppaths, gridcell=cell, params=params)
+        if processing_db_path is None:
             return None
     return pd.read_pickle(processing_db_path)
