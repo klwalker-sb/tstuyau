@@ -38,7 +38,7 @@ from .mask_utils import (
     get_masked_and_valid,
     needs_angles,
 )
-from .processing_tracker import match_brdf_files_to_record, match_dl_files_to_record
+from .processing_tracker import get_processing_db, match_brdf_files_to_record, match_dl_files_to_record
 from .project import ProjectPaths
 from .utils import (
     expand_sensors,
@@ -53,6 +53,7 @@ from .utils import (
     get_sensors,
     get_sorted_brdf_images,
     parse_image_params_from_filename,
+    select_names,
 )
 
 LANDSAT_LIKE_BANDS = ['blue', 'green', 'red', 'nir', 'swir1', 'swir2']
@@ -793,24 +794,39 @@ def mask_cloudshadows(params, input_dir, processing_db, sensor):
     logger.info(f'{sensor}: cloud shadow masks: {n_ok} created, {n_skip} skipped -> {out_dir}')
         
 
-def mask_shade(params, input_dir, processing_db, open_kwargs):
+def mask_shade(params, input_dir, processing_db, open_kwargs, from_dl=False):
     '''
     Computes a combined cast-shadow + self-shadow mask for each BRDF scene in this grid cell, using the cell's DEM and the per-scene
     sun zenith/azimuth already stored in processing_db (added by eostac).
+    Uses the brdf images in <input_dir> or, if <from_dl>, the downloads of every sensor in params['masking']['sat_sensors']
+    (in the sensor folders of the cell that contains <input_dir>), so masks can be made before the brdf images exist.
+    Downloaded scenes flagged skip in processing_db are not masked.
     '''
     
     mask_args = MASKS['terrain_shade']
     db_col = mask_args['db_col']
     maskname = mask_args['maskname']
-    out_dir = Path(input_dir).parent / mask_args['mask_dir']
+    cell_dir = Path(input_dir).parent
+    out_dir = cell_dir / mask_args['mask_dir']
     out_dir.mkdir(parents=True, exist_ok=True)
  
     res = params['res']
     skip_flag = params['masking']['skip_flag']
     
-    dem_path = Path(input_dir).parent / 'terrain' / 'dem.tif'
+    dem_path = cell_dir / 'terrain' / 'dem.tif'
     
-    file_to_scene = match_brdf_files_to_record(input_dir, processing_db, exclude=skip_flag, method=params['dlMethod'])
+    if from_dl:
+        sat_sensors = params['masking']['sat_sensors']
+        file_to_scene = {}
+        for folder in get_sensor_dirs(cell_dir, sat_sensors).values():
+            file_to_scene.update(match_dl_files_to_record(folder, processing_db))
+        wanted = set(select_names([f.name for f in file_to_scene], sat_sensors, (0, 99999999)))    ## e.g. only LC08 if that is the tag
+        skipped = set(processing_db.index[processing_db['skip'] == True]) if 'skip' in processing_db.columns else set()
+        file_to_scene = {f: s for f, s in file_to_scene.items() if f.name in wanted and s not in skipped}
+    else:
+        file_to_scene = match_brdf_files_to_record(input_dir, processing_db, exclude=skip_flag, method=params['dlMethod'])
+    if not file_to_scene:
+        logger.warning(f"no {'downloads' if from_dl else 'brdf images'} that match the database were found for {cell_dir.name}")
     logger.info(f'preparing masks for {len(file_to_scene)} images')
  
     n_ok, n_skip = 0, 0
@@ -1125,7 +1141,7 @@ def make_masks(params):
             else:
                 img_dir = ppaths.ms.parent / input_img_dir
 
-            processing_db = pd.read_pickle(ppaths.ms.parent/'processing.info')
+            processing_db = get_processing_db(ppaths=ppaths)
             db_col = MASKS[mask_method]['db_col']
             if db_col not in processing_db:  ## This is the master db that tracks the progress of each individual image
                 processing_db[db_col] = np.nan
@@ -1174,32 +1190,33 @@ def make_masks(params):
                 logger.warning(f' Directory: {img_dir!s} for grid {grid} does not exist.')
                 continue
         
-            if params['masking']['retry_masks'] == True:
+            if params['masking']['retry_masks'] == True and input_img_dir == 'brdf':
                 logger.info(f'resetting file names in {img_dir!s} to retry masking')
                 failed_masks = list(img_dir.glob('*MASKFAILX*.nc'))
                 for f in failed_masks:
                     clean_name = f.name.replace("_MASKFAILX", "")
                     f.rename(f.with_name(clean_name))
-        
-            if mask_method == 'cloud_shadowcast':
-                for sensor in sensors:
-                    sensor_dir = dl_dirs[sensor] if input_img_dir == 'dl' else img_dir
-                    if not sensor_dir.is_dir():
-                        logger.warning(f' Directory: {sensor_dir!s} for grid {grid} does not exist.')
-                        continue
+
+            for sensor in sensors:
+                sensor_dir = dl_dirs[sensor] if input_img_dir == 'dl' else img_dir
+                if not sensor_dir.is_dir():
+                    logger.warning(f' Directory: {sensor_dir!s} for grid {grid} does not exist.')
+                    continue
+            
+                if mask_method == 'cloud_shadowcast':
                     mask_cloudshadows(params, sensor_dir, processing_db, sensor)
     
-            elif mask_method == 'cloud_CRF':    
-                mask_clouds_CRF(params, ppaths, processing_db)
+                elif mask_method == 'cloud_CRF':    
+                    mask_clouds_CRF(params, ppaths, processing_db)
             
-            elif mask_method == 's2cloudless': 
-                mask_clouds_s2cloudless(params, ppaths, grid, img_dir, processing_db, open_kwargs)
+                elif mask_method == 's2cloudless': 
+                    mask_clouds_s2cloudless(params, ppaths, grid, img_dir, processing_db, open_kwargs)
         
-            elif mask_method == 'terrain_shade':
-                mask_shade(params, img_dir, processing_db, open_kwargs)
+                elif mask_method == 'terrain_shade':
+                    mask_shade(params, img_dir, processing_db, open_kwargs, from_dl=(input_img_dir == 'dl'))
 
-            else:
-                logger.warning(f'ERROR: unrecognized mask method: {mask_method}') 
+                else:
+                    logger.warning(f'ERROR: unrecognized mask method: {mask_method}') 
             
             processing_db['masking'] = processing_db['masking'].fillna('native masks only')
             pd.to_pickle(processing_db, ppaths.ms.parent / 'processing.info')
